@@ -1,6 +1,8 @@
 # Glass Rooms
 
-## Revisió 1.2.4
+## Revisió 1.2.5
+
+**1.2.5:** el mateix contingut que la 1.2.4, publicat de nou perquè Home Assistant detecti l'actualització. Les novetats són les de la 1.2.4.
 
 **Novetats 1.2.4 (servidor i app per a iPad):** climatització i electrodomèstics. Cal actualitzar el servidor i l'app; la configuració anterior continua sent vàlida.
 
