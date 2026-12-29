@@ -18,7 +18,7 @@ Està pensat per a un iPad fix a la paret i llegit a distància.
   - l'estat de l'alarma o, si no n'hi ha cap, els llums encesos;
   - la corba de temperatura i la d'humitat del període triat a Clima, amb el valor actual al final i línies discontínues amb el màxim i el mínim del període (des de 1.2.0).
 - **Pàgines sense desplaçament (des de 1.2.2):** cap pàgina es desplaça verticalment. El contingut que no hi cap continua en pàgines següents, amb els punts d'iOS a sota: es passa lliscant cap als costats o tocant els punts. El títol de la pàgina queda fix; les targetes llargues es parteixen i un títol de secció mai queda sol al final d'una pàgina. Les gràfiques, el termòstat i els controls lliscants tenen prioritat sobre el pas de pàgina quan s'arrosseguen. Els calaixos laterals es continuen desplaçant.
-- **Navegació inferior:** Estances, Clima, Escalfador, Ventiladors, Comandaments, Preu de la llum, Seguretat, Resum i Ajustos (des de 1.2.1, Escalfador, Ventiladors i Comandaments són tres pàgines; a la 1.2.0 eren una sola, Aparells). Des de 1.2.0 no es canvia de pàgina lliscant el dit.
+- **Navegació inferior:** Estances, Clima, Climatització, Escalfador, Ventiladors, Comandaments, Electrodomèstics, Preu de la llum, Seguretat, Resum i Ajustos (Climatització i Electrodomèstics, des de 1.2.4; des de 1.2.1, Escalfador, Ventiladors i Comandaments són tres pàgines; a la 1.2.0 eren una sola, Aparells). Des de 1.2.0 no es canvia de pàgina lliscant el dit.
 - **Estances:** una fila per estança, amb un punt si té llums encesos, la temperatura i un interruptor de llums. Tocar el nom obre el calaix de l'estança. Sota la llista hi ha «Encén tot» i «Apaga tot», la secció **Tots els llums** i la tira d'escenes.
 - **Tots els llums (des de 1.2.0):** un control lliscant de brillantor i un d'escalfor (de càlida a freda, en kelvin) per a tots els llums que en publiquen, com els Philips Hue. Canvien els llums encesos; si no n'hi ha cap d'encès, s'encenen tots amb aquell valor. Cada llum rep la temperatura de color més propera que admet. El valor s'envia en deixar anar el dit, en una sola petició. El calaix d'una estança amb més d'un llum té els mateixos controls per als llums de l'estança.
 - **Clima:** ocupa tota la pantalla. A dalt, la temperatura exterior i els períodes (1, 3, 6, 12, 24 i 48 h; 7, 14 i 30 dies des de 1.2.0); a sota, una fitxa per sensor, la lectura en gran amb el mínim, el màxim i la mitjana, i la gràfica, que es pot tocar o arrossegar. Home Assistant guarda 10 dies d'historial per defecte; per als períodes més llargs cal augmentar `purge_keep_days` del recorder.
@@ -26,6 +26,8 @@ Està pensat per a un iPad fix a la paret i llegit a distància.
   - **Escalfador** (`water_heater.*`, termòstat des de 1.2.2; segona pàgina amb «Dades» i «Interruptors» des de 1.2.3): al centre, un dial circular de la temperatura mínima a la màxima. L'arc il·luminat arriba fins a la temperatura objectiu; un arc interior i una marca indiquen la temperatura actual de l'aigua. L'objectiu es canvia arrossegant el dit per l'anell o amb − i + i s'envia poc després de l'últim canvi. A l'esquerra, la temperatura de l'aigua, si escalfa (del sensor `…_is_heating` de l'aparell) i el mode; a la dreta, l'encesa i el mode absència; a sota, els modes, que s'envien amb un toc. A la pàgina següent, **tota la informació** que publica l'escalfador (temperatures, límits, modes i qualsevol altre atribut simple, com potència o dutxes) i els sensors del mateix aparell: les entitats de `entity_ids` amb el mateix nom de base (per exemple `sensor.termo_energia` per a `water_heater.termo`).
   - **Ventiladors** (`fan.*`): una targeta per ventilador, amb l'estança, l'interruptor i un botó per a cada velocitat, i el llum que té el mateix nom (per exemple `light.ventilador_despatx` amb `fan.ventilador_despatx`). Si el ventilador publica `percentage_step` (16,67 % per a 6 velocitats, com els CREATE), l'app en dedueix el nombre; si no, es configura amb `fan_speeds`. La velocitat *n* de *N* s'envia com a `floor(n × 100 / N)` %, la mateixa conversió que fa Home Assistant.
   - **Comandaments** (`remote.*`): una targeta per cada dispositiu de `remote_buttons`, amb tots els seus botons. Si la tele i la llum de sostre s'han après al mateix emissor amb dispositius diferents (`tele`, `llum_sostre`), surten en dues targetes.
+- **Climatització (des de 1.2.4):** una entitat `climate.*` amb el mateix dial que l'escalfador. Als costats, la temperatura i la humitat d'ara, l'encesa, l'oscil·lació i el mode nocturn; a sota, els modes. A les pàgines següents, el ventilador del mateix aparell (velocitats, mode i direcció), els seus ajustos i la qualitat de l'aire. Les avaries (`binary_sensor.*_fault_*`) es resumeixen en una sola fila.
+- **Electrodomèstics (des de 1.2.4):** per a cada aparell d'`appliances`, una targeta amb els controls i una amb l'estat. Els programes s'obren en una llista. Prémer un botó que no sigui d'aturar, o encendre un interruptor acabat en `_cooking`, demana confirmació.
 - **Preu de la llum (des de 1.2.0):** a partir del sensor de la integració *Spain electricity hourly pricing (PVPC)*.
   - El preu actual en cèntims d'euro per kWh i si l'hora és **vall**, **normal** o **alta**: vall són les 8 hores més barates del dia, alta les 8 més cares i normal la resta.
   - El mínim i el màxim del dia (amb l'hora) i la mitjana.
@@ -81,6 +83,48 @@ verified_actions:
 - L'escalfador només mostra els controls que publica (`supported_features`: 1 temperatura objectiu, 2 modes, 4 mode absència, 8 encesa) i amb els límits `min_temp` i `max_temp`.
 - Els comandaments no poden descobrir les ordres apreses: cal escriure-les a `remote_buttons` amb el dispositiu i l'ordre que vas fer servir en aprendre-les. Fins a 48 botons per comandament.
 - El PVPC i el temps són només de lectura.
+
+## Climatització i electrodomèstics (des de 1.2.4)
+
+```yaml
+entity_ids:
+  - climate.dyson_sala
+  - fan.dyson_sala
+  - switch.dyson_sala_night_mode
+  - number.dyson_sala_sleep_timer
+  - sensor.dyson_sala_temperature
+  - select.forn_programme
+  - number.forn_target_temperature
+  - button.forn_execute_command_start
+  - button.forn_execute_command_stopreset
+  - sensor.forn_state
+  - sensor.ciutat_temperature
+appliances:                       # part de l'ID:nom que es mostra
+  - dyson_sala:Dyson
+  - forn:Forn
+outdoor_entity_ids:               # sensors de fora de casa
+  - sensor.ciutat_temperature
+verified_actions:
+  - climate.dyson_sala:turn_on
+  - climate.dyson_sala:turn_off
+  - climate.dyson_sala:set_hvac_mode
+  - climate.dyson_sala:set_temperature
+  - fan.dyson_sala:set_percentage
+  - fan.dyson_sala:set_preset_mode
+  - fan.dyson_sala:set_direction
+  - fan.dyson_sala:oscillate       # activa i atura l'oscil·lació
+  - switch.dyson_sala_night_mode:turn_on
+  - switch.dyson_sala_night_mode:turn_off
+  - number.dyson_sala_sleep_timer:set_value
+  - select.forn_programme:select_option
+  - number.forn_target_temperature:set_value
+  - button.forn_execute_command_stopreset:press
+```
+
+- `appliances` agrupa les entitats que contenen aquesta part de l'ID com a paraules senceres: `forn` inclou `number.kitchen_forn_target_temperature`, però no `sensor.fornell`. Si cap entitat hi coincideix, el servidor no arrenca i ho diu al registre.
+- Els aparells `climate.*`, `water_heater.*` i `fan.*` ja agrupen les entitats que porten el seu ID; `appliances` només cal per posar-los nom o per als altres aparells.
+- Els números s'envien uns instants després de l'últim toc a − o +, dins dels límits i del pas que publica Home Assistant.
+- Moltes integracions de forns només accepten ordres si el control remot està activat al mateix aparell. **Engega el forn** (`button.*_start`) només s'ha d'afegir a `verified_actions` si acceptes que es pugui engegar des del panell.
 
 ## Panell de seguretat (des de 1.1.10)
 
@@ -201,6 +245,7 @@ Si iOS 9 confia en el certificat (cadena vàlida i nom correcte), no cal fer res
 
 ## Què s'ha comprovat
 
+- **1.2.4:** compilació amb `-Werror`, proves del servidor i natives, i captures Mac Catalyst en horitzontal i en vertical contra el servidor real amb un Home Assistant simulat que té un Dyson, un forn, una fregidora i un escalfador. Els tocs a cada tipus de control arriben al servei esperat. No s'ha provat amb els aparells reals.
 - **1.2.0:** compilació amb `-Werror` contra `iPhoneOS9.3.sdk`; proves de la lògica (velocitats de ventilador, nivells i preus del PVPC, línia del temps) i del client contra el servidor nou, només API; captures de la compilació Mac Catalyst a 1024×768 en els dos estils, de dia i de nit, contra el servidor real amb un Home Assistant simulat (llums Hue, ventiladors de 6 velocitats, escalfador, dos comandaments, PVPC, temps de Barcelona i alarma): estances, clima, aparells, preu de la llum, ajustos, calaix d'estança i teclat de l'alarma. No s'ha comprovat a l'iPad l'apagat de la pantalla (brillantor i primer toc), la tipografia Avenir Next Condensed d'iOS 9 ni el rendiment de les ombres de l'estil Jarvis a l'A5.
 - Compilació amb `-Werror` i enllaç contra `iPhoneOS9.3.sdk` per a armv7 i arm64; el binari porta `LC_VERSION_MIN_IPHONEOS 9.0` i només enllaça frameworks del sistema.
 - Proves del client nadiu contra `glass_rooms/server.py` amb un Home Assistant simulat: PIN i token acceptats, credencial incorrecta rebutjada, estat, ordre de llums per lots, brillantor, error de validació del servidor, historial i informe sense el token.

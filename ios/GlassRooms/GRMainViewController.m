@@ -15,8 +15,8 @@ static NSString *const GRVersion = @GR_VERSION;
 #pragma mark - Small views
 
 // Square icon button of the bottom navigation; the active one gets an accent border.
-// Nine buttons (52 pt, 8 pt apart) still end left of the landscape content column.
-static const CGFloat GRNavSize = 52, GRNavGap = 8;
+// Eleven buttons (44 pt, 5 pt apart) still end left of the landscape content column; portrait has room for more.
+static const CGFloat GRNavSize = 44, GRNavGap = 5, GRNavSizePortrait = 52, GRNavGapPortrait = 8;
 @interface GRNavButton : UIControl
 @property (nonatomic, copy) NSString *destination;
 @property (nonatomic, strong) UIImageView *icon;
@@ -39,7 +39,7 @@ static const CGFloat GRNavSize = 52, GRNavGap = 8;
   GRTheme *t = [GRTheme current];
   self.icon.tintColor = self.active ? t.accent : t.muted;
   self.layer.borderColor = (self.active ? t.accent : t.edge).CGColor;
-  self.layer.cornerRadius = GRRadius(18);
+  self.layer.cornerRadius = GRRadius(15);
   GRGlow(self.layer, t.accent, 10);
   if(!self.active) { self.layer.shadowOpacity = 0; }
   self.accessibilityTraits = UIAccessibilityTraitButton | (self.active ? UIAccessibilityTraitSelected : 0);
@@ -452,8 +452,8 @@ static UIView *GRDot(BOOL lit) {
   // Energy page: tomorrow's prices instead of today's, and the inspected hour (-1 = none).
   BOOL _energyTomorrow;
   NSInteger _energyHour;
-  // Water heater: target temperature waiting to be sent after the last tap on - or +.
-  GRTimer *_heaterTimer;
+  // Dials and - + rows: value per entity waiting to be sent after the last tap on - or +.
+  NSMutableDictionary<NSString *, GRTimer *> *_heaterTimers;
   NSMutableDictionary<NSString *, NSNumber *> *_heaterTargets;
 }
 
@@ -471,6 +471,7 @@ static UIView *GRDot(BOOL lit) {
     _alarmCode = [NSMutableString string];
     _energyHour = -1;
     _heaterTargets = [NSMutableDictionary dictionary];
+    _heaterTimers = [NSMutableDictionary dictionary];
   }
   return self;
 }
@@ -519,8 +520,8 @@ static UIView *GRDot(BOOL lit) {
   for(UIView *view in @[_clock, _date, _spark, _sparkCaption, _status]) { [self.view addSubview:view]; }
 
   NSArray *items = @[@[@"home", @"rooms", @"Estances"], @[@"thermometer", @"climate", @"Temperatura i humitat"],
-                     @[@"water", @"heater", @"Escalfador"], @[@"fan", @"fans", @"Ventiladors"], @[@"remote", @"remotes", @"Comandaments"],
-                     @[@"spark", @"energy", @"Preu de la llum"],
+                     @[@"heat", @"hvac", @"Climatització"], @[@"water", @"heater", @"Escalfador"], @[@"fan", @"fans", @"Ventiladors"], @[@"remote", @"remotes", @"Comandaments"],
+                     @[@"oven", @"appliances", @"Electrodomèstics"], @[@"spark", @"energy", @"Preu de la llum"],
                      @[@"shield", @"security", @"Seguretat"], @[@"overview", @"overview", @"Resum de casa"]];
   for(NSArray *item in items) {
     GRNavButton *button = [[GRNavButton alloc] initWithIcon:item[0] destination:item[1] accessibility:item[2]];
@@ -620,12 +621,13 @@ static UIView *GRDot(BOOL lit) {
   }
   CGFloat statsBottom = y + 18 + 46;
 
-  CGFloat navY = size.height - (landscape ? 32 : 28) - GRNavSize;
+  CGFloat navSize = landscape ? GRNavSize : GRNavSizePortrait, navGap = landscape ? GRNavGap : GRNavGapPortrait;
+  CGFloat navY = size.height - (landscape ? 32 : 28) - navSize;
   NSMutableArray *nav = [_navButtons mutableCopy];
   [nav addObject:_settingsButton];
-  CGFloat navWidth = nav.count * GRNavSize + (nav.count - 1) * GRNavGap;
+  CGFloat navWidth = nav.count * navSize + (nav.count - 1) * navGap;
   CGFloat navX = landscape ? side : (size.width - navWidth) / 2;
-  for(GRNavButton *button in nav) { button.frame = CGRectMake(navX, navY, GRNavSize, GRNavSize); navX += GRNavSize + GRNavGap; }
+  for(GRNavButton *button in nav) { button.frame = CGRectMake(navX, navY, navSize, navSize); navX += navSize + navGap; }
 
   if(landscape) {
     CGFloat leftWidth = MIN(470, floor(size.width * .46));
@@ -665,7 +667,7 @@ static UIView *GRDot(BOOL lit) {
     _pageInsets = UIEdgeInsetsMake(0, 0, 28, 0);
     _status.textAlignment = NSTextAlignmentRight;
     _status.alpha = landscape ? 1 : 0;
-    _status.frame = CGRectMake(navX, navY + 20, size.width - side - navX, 16);
+    _status.frame = CGRectMake(navX + 4, navY + (navSize - 16) / 2, size.width - side - navX - 4, 16);
   } else { _status.alpha = 1; }
 
   if(fabs(_renderedWidth - size.width) > .5) { _renderedWidth = size.width; [self renderView]; [self rebuildModal]; }
@@ -1183,6 +1185,8 @@ static NSString *GRDuration(NSInteger seconds) {
   else if([_currentView isEqualToString:@"security"]) { [self renderSecurity]; }
   else if([_currentView isEqualToString:@"overview"]) { [self renderOverview]; }
   else if([_currentView isEqualToString:@"heater"]) { [self renderHeater]; }
+  else if([_currentView isEqualToString:@"hvac"]) { [self renderHVAC]; }
+  else if([_currentView isEqualToString:@"appliances"]) { [self renderAppliances]; }
   else if([_currentView isEqualToString:@"fans"]) { [self renderFans]; }
   else if([_currentView isEqualToString:@"remotes"]) { [self renderRemotes]; }
   else if([_currentView isEqualToString:@"energy"]) { [self renderEnergy]; }
@@ -1315,8 +1319,10 @@ static NSString *GRDuration(NSInteger seconds) {
   GRTheme *t = [GRTheme current];
   [_viewFlow addView:[self sectionLabel:self.model.demo ? @"RESUM DE CASA · SIMULACIÓ" : @"RESUM DE CASA"] top:0];
   NSArray *items = @[@[@"climate", @"Temperatura i humitat", @"thermometer"], @[@"lights", @"Il·luminació", @"light"],
+                     @[@"hvac", @"Climatització", @"heat"], @[@"appliances", @"Electrodomèstics", @"oven"],
                      @[@"security", @"Seguretat", @"shield"], @[@"water", @"Aigua calenta", @"water"], @[@"media", @"Música i televisió", @"media"],
                      @[@"fans", @"Ventiladors", @"fan"], @[@"energy", @"Preu de la llum", @"spark"], @[@"weather", @"Temps exterior", @"thermometer"],
+                     @[@"outdoor", @"Exterior", @"thermometer"], @[@"adjustments", @"Ajustos dels aparells", @"settings"],
                      @[@"switches", @"Interruptors", @"light"], @[@"scenes", @"Escenes", @"spark"],
                      @[@"other", @"Altres dispositius", @"overview"]];
   NSMutableArray *rows = [NSMutableArray array];
@@ -1346,9 +1352,10 @@ static NSString *GRDuration(NSInteger seconds) {
   NSString *category = row.accessibilityIdentifier;
   if([category isEqualToString:@"climate"] || [category isEqualToString:@"security"] || [category isEqualToString:@"energy"]) { [self navigate:category]; return; }
   if([category isEqualToString:@"water"]) { [self navigate:@"heater"]; return; }
-  if([category isEqualToString:@"fans"]) { [self navigate:@"fans"]; return; }
+  if([@[@"fans", @"hvac", @"appliances"] containsObject:category]) { [self navigate:category]; return; }
   NSDictionary *titles = @{@"lights": @"Il·luminació", @"security": @"Seguretat", @"water": @"Aigua calenta", @"media": @"Música i televisió",
-                           @"fans": @"Ventiladors", @"switches": @"Interruptors", @"scenes": @"Escenes", @"other": @"Altres dispositius", @"weather": @"Temps exterior"};
+                           @"fans": @"Ventiladors", @"switches": @"Interruptors", @"scenes": @"Escenes", @"other": @"Altres dispositius", @"weather": @"Temps exterior",
+                           @"outdoor": @"Exterior", @"adjustments": @"Ajustos dels aparells"};
   [self openCategory:category title:titles[category] ?: @"Dispositius"];
 }
 
@@ -1427,7 +1434,7 @@ static NSString *GRDuration(NSInteger seconds) {
   for(NSDictionary *sensor in ordered) {
     BOOL selected = sensor == chosen;
     BOOL humidity = [GRDict(sensor[@"attributes"])[@"device_class"] isEqual:@"humidity"];
-    NSString *roomName = GRStr([GRLogic roomWithId:GRStr(sensor[@"room"]) ?: @""][@"name"]) ?: @"Sense estança";
+    NSString *roomName = GRStr([GRLogic roomWithId:GRStr(sensor[@"room"]) ?: @""][@"name"]) ?: (GRStr(sensor[@"device_name"]) ?: @"Sense estança");
     NSString *reading = format(sensor, [GRLogic numericState:sensor connected:self.model.connected]);
     GRRowControl *chip = [GRRowControl new];
     chip.layer.cornerRadius = GRRadius(16); chip.layer.borderWidth = selected ? 1.5 : 1;
@@ -2021,12 +2028,15 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
 - (void)scheduleHeater:(NSDictionary *)heater control:(NSDictionary *)control value:(double)value delay:(NSTimeInterval)delay {
   NSString *entityId = GRStr(heater[@"entity_id"]) ?: @"";
   _heaterTargets[entityId] = @(value);
-  [_heaterTimer cancel];
+  [_heaterTimers[entityId] cancel];
   __weak GRMainViewController *weakSelf = self;
-  _heaterTimer = [GRTimer after:delay block:^{
+  _heaterTimers[entityId] = [GRTimer after:delay block:^{
     GRMainViewController *strongSelf = weakSelf;
     NSNumber *chosen = strongSelf ? strongSelf->_heaterTargets[entityId] : nil;
     if(!chosen) { return; }
+    // Another order is still being sent: this one waits for it.
+    if(strongSelf.model.busy) { [strongSelf scheduleHeater:heater control:control value:chosen.doubleValue delay:.5]; return; }
+    [strongSelf->_heaterTimers removeObjectForKey:entityId];
     [strongSelf->_heaterTargets removeObjectForKey:entityId];
     double v = chosen.doubleValue;
     [strongSelf sendAction:heater control:control value:v == floor(v) ? @((long long)v) : @(v) code:nil];
@@ -2037,6 +2047,8 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
 - (NSArray<NSDictionary *> *)entitiesOfHeater:(NSDictionary *)heater {
   NSString *entityId = GRStr(heater[@"entity_id"]) ?: @"";
   NSString *objectId = [entityId componentsSeparatedByString:@"."].lastObject;
+  // Servers since 1.2.4 say which device each entity belongs to.
+  if(GRStr(heater[@"device"])) { return [GRLogic entities:self.model.entities ofDevice:heater[@"device"] except:entityId]; }
   NSMutableArray *related = [NSMutableArray array];
   for(NSDictionary *entity in self.model.entities) {
     NSString *other = [GRStr(entity[@"entity_id"]) componentsSeparatedByString:@"."].lastObject ?: @"";
@@ -2071,13 +2083,8 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
 // heating state on the left, power and away mode on the right, and the modes centred below.
 - (UIView *)heaterHero:(NSDictionary *)heater {
   GRTheme *t = [GRTheme current];
-  __weak GRMainViewController *weakSelf = self;
   NSDictionary *a = GRDict(heater[@"attributes"]) ?: @{};
-  NSString *entityId = GRStr(heater[@"entity_id"]) ?: @"";
   BOOL ok = [heater[@"status"] isEqual:@"ok"] && self.model.connected;
-  BOOL canCommand = self.model.connected && !self.model.preview && !self.model.busy;
-  NSString *unit = GRStr(a[@"temperature_unit"]) ?: @"°C";
-  NSDictionary *setTemperature = GRControl(heater, @"set_temperature"), *mode = GRControl(heater, @"set_operation_mode");
   NSDictionary *turnOn = GRControl(heater, @"turn_on"), *turnOff = GRControl(heater, @"turn_off");
   NSDictionary *awayOn = GRControl(heater, @"away_mode_on"), *awayOff = GRControl(heater, @"away_mode_off");
   NSNumber *current = ok ? GRNum(a[@"current_temperature"]) : nil;
@@ -2094,6 +2101,37 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
                               detail:heating ?: (ok ? @"" : stateText) color:[heating isEqualToString:@"Escalfant"] ? t.accent : t.text alignRight:NO];
   UIView *modeFigure = [self heaterFigure:@"MODE" value:ok ? stateText : @"—" detail:@"" color:t.text alignRight:NO];
   ((UILabel *)modeFigure.subviews[1]).font = GRFont(30, UIFontWeightLight);
+
+  // Right side: power and away mode.
+  NSMutableArray *right = [NSMutableArray array];
+  if(turnOn && turnOff && ok) { [right addObject:[self switchRow:@"Encès" entity:heater on:turnOn off:turnOff value:![GRStr(heater[@"state"]) isEqualToString:@"off"]]]; }
+  if(awayOn && awayOff && ok) { [right addObject:[self switchRow:@"Mode absència" entity:heater on:awayOn off:awayOff value:[GRStr(a[@"away_mode"]) isEqualToString:@"on"]]]; }
+  return [self dialHero:heater current:current left:@[water, modeFigure] right:right mode:GRControl(heater, @"set_operation_mode")];
+}
+
+// A switch with one order for on and another for off.
+- (UIView *)switchRow:(NSString *)text entity:(NSDictionary *)entity on:(NSDictionary *)turnOn off:(NSDictionary *)turnOff value:(BOOL)value {
+  __weak GRMainViewController *weakSelf = self;
+  UIView *row = [self switchRow:text on:value changed:^(BOOL on) { [weakSelf sendAction:entity control:on ? turnOn : turnOff value:nil code:nil]; }];
+  BOOL canCommand = self.model.connected && !self.model.preview && !self.model.busy;
+  for(UIView *child in row.subviews) {
+    if([child isKindOfClass:[UISwitch class]]) { ((UISwitch *)child).enabled = canCommand && [turnOn[@"enabled"] isEqual:@YES] && [turnOff[@"enabled"] isEqual:@YES]; }
+  }
+  return row;
+}
+
+// The thermostat dial with - and +, two readings on the left, switches on the right and the modes centred below.
+// Shared by the water heater and by heating and air conditioning devices.
+- (UIView *)dialHero:(NSDictionary *)heater current:(NSNumber *)current left:(NSArray<UIView *> *)left right:(NSArray<UIView *> *)right mode:(NSDictionary *)mode {
+  GRTheme *t = [GRTheme current];
+  __weak GRMainViewController *weakSelf = self;
+  NSString *entityId = GRStr(heater[@"entity_id"]) ?: @"";
+  BOOL ok = [heater[@"status"] isEqual:@"ok"] && self.model.connected;
+  BOOL canCommand = self.model.connected && !self.model.preview && !self.model.busy;
+  NSString *unit = GRStr(GRDict(heater[@"attributes"])[@"temperature_unit"]) ?: @"°C";
+  NSString *stateText = [GRLogic stateTextForEntity:heater connected:self.model.connected demo:self.model.demo];
+  NSDictionary *setTemperature = GRControl(heater, @"set_temperature");
+  UIView *upper = left[0], *lower = left[1];
 
   // The dial.
   GRThermostatView *dial = [GRThermostatView new];
@@ -2124,33 +2162,18 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
     dial.hidden = YES;
   }
 
-  // Right side: power and away mode.
-  UIView *power = nil, *away = nil;
-  if(turnOn && turnOff && ok) {
-    power = [self switchRow:@"Encès" on:![GRStr(heater[@"state"]) isEqualToString:@"off"] changed:^(BOOL on) {
-      [weakSelf sendAction:heater control:on ? turnOn : turnOff value:nil code:nil];
-    }];
-    for(UIView *child in power.subviews) { if([child isKindOfClass:[UISwitch class]]) { ((UISwitch *)child).enabled = canCommand && [turnOn[@"enabled"] isEqual:@YES] && [turnOff[@"enabled"] isEqual:@YES]; } }
-  }
-  if(awayOn && awayOff && ok) {
-    away = [self switchRow:@"Mode absència" on:[GRStr(a[@"away_mode"]) isEqualToString:@"on"] changed:^(BOOL on) {
-      [weakSelf sendAction:heater control:on ? awayOn : awayOff value:nil code:nil];
-    }];
-    for(UIView *child in away.subviews) { if([child isKindOfClass:[UISwitch class]]) { ((UISwitch *)child).enabled = canCommand && [awayOn[@"enabled"] isEqual:@YES]; } }
-  }
   UIView *limits = setTemperature && ok ? [self heaterFigure:@"OBJECTIU ADMÈS" value:[NSString stringWithFormat:@"%@–%@°", GRFormatNumber([GRNum(setTemperature[@"min"]) doubleValue]), GRFormatNumber([GRNum(setTemperature[@"max"]) doubleValue])]
                                                       detail:@"" color:t.text alignRight:YES] : nil;
   if(limits) { ((UILabel *)limits.subviews[1]).font = GRDigits(30, UIFontWeightLight); }
 
   GRBlockView *hero = [GRBlockView new];
-  NSMutableArray *parts = [NSMutableArray arrayWithObjects:water, modeFigure, dial, nil];
-  for(UIView *view in @[minus ?: [NSNull null], plus ?: [NSNull null], power ?: [NSNull null], away ?: [NSNull null], limits ?: [NSNull null]]) {
-    if([view isKindOfClass:[UIView class]]) { [parts addObject:view]; }
-  }
+  NSMutableArray *parts = [NSMutableArray arrayWithObjects:upper, lower, dial, nil];
+  for(id view in @[minus ?: [NSNull null], plus ?: [NSNull null], limits ?: [NSNull null]]) { if([view isKindOfClass:[UIView class]]) { [parts addObject:view]; } }
+  [parts addObjectsFromArray:right];
   for(UIView *view in parts) { [hero addSubview:view]; }
   // Landscape: readings | dial | switches side by side. Portrait: a bigger dial on top and the rest in a row below.
   CGFloat (^dialSize)(CGFloat) = ^CGFloat(CGFloat width) { return width >= 800 ? MIN(400, MAX(300, width * .42)) : MIN(540, width * .78); };
-  hero.measure = ^CGFloat(CGFloat width) { return width >= 800 ? dialSize(width) + 4 : dialSize(width) + 150; };
+  hero.measure = ^CGFloat(CGFloat width) { return width >= 800 ? dialSize(width) + 4 : dialSize(width) + MAX(150, 32 + 56 * right.count); };
   hero.layout = ^(UIView *view) {
     CGFloat w = view.bounds.size.width;
     CGFloat d = dialSize(w);
@@ -2161,24 +2184,23 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
     plus.frame = CGRectMake(w / 2 + d * .22 - 28, d - 66, 56, 56);
     if(w >= 800) {
       CGFloat side = MAX(140, (w - d) / 2 - 28), rx = w - side, ry = d * .14 + 10;
-      water.frame = CGRectMake(0, d * .14, side, 104);
-      modeFigure.frame = CGRectMake(0, d * .14 + 128, side, 104);
-      if(power) { power.frame = CGRectMake(rx, ry, side, 51); ry += 61; }
-      if(away) { away.frame = CGRectMake(rx, ry, side, 51); ry += 61; }
-      limits.hidden = NO;
+      upper.frame = CGRectMake(0, d * .14, side, 104);
+      lower.frame = CGRectMake(0, d * .14 + 128, side, 104);
+      for(UIView *row in right) { row.frame = CGRectMake(rx, ry, side, 51); ry += 61; }
+      limits.hidden = MAX(ry + 16, d * .14 + 128) + 104 > d + 4;
       limits.frame = CGRectMake(rx, MAX(ry + 16, d * .14 + 128), side, 104);
     } else {
       CGFloat y = d + 24, third = floor((w - 40) / 3);
-      water.frame = CGRectMake(0, y, third, 104);
-      modeFigure.frame = CGRectMake(third + 20, y, third, 104);
+      upper.frame = CGRectMake(0, y, third, 104);
+      lower.frame = CGRectMake(third + 20, y, third, 104);
       CGFloat rx = 2 * (third + 20), ry = y + 6;
-      if(power) { power.frame = CGRectMake(rx, ry, w - rx, 51); ry += 56; }
-      if(away) { away.frame = CGRectMake(rx, ry, w - rx, 51); }
+      for(UIView *row in right) { row.frame = CGRectMake(rx, ry, w - rx, 51); ry += 56; }
       // The ends of the ring already show the range.
       limits.hidden = YES;
     }
-    for(UIView *v in @[water, modeFigure]) { [v setNeedsLayout]; }
-    [limits setNeedsLayout]; [power setNeedsLayout]; [away setNeedsLayout];
+    for(UIView *v in @[upper, lower]) { [v setNeedsLayout]; }
+    [limits setNeedsLayout];
+    for(UIView *row in right) { [row setNeedsLayout]; }
   };
 
   GRFlowView *flow = [GRFlowView new];
@@ -2188,14 +2210,16 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
   if(mode && options.count && ok) {
     NSMutableArray *chips = [NSMutableArray array];
     NSString *selected = GRStr(mode[@"value"]);
+    // Water heaters use the names printed on the device (GREEN, BOOST...).
+    BOOL water = [heater[@"domain"] isEqual:@"water_heater"];
     for(id option in options) {
       if(!GRStr(option)) { continue; }
-      GRButton *chip = [GRButton buttonWithTitle:option style:GRButtonStylePeriod handler:^(GRButton *b) {
+      GRButton *chip = [GRButton buttonWithTitle:water ? option : [GRLogic optionText:option] style:GRButtonStylePeriod handler:^(GRButton *b) {
         if(![option isEqual:selected]) { [weakSelf sendAction:heater control:mode value:option code:nil]; }
       }];
       chip.selectedLook = [option isEqual:selected];
       chip.enabled = canCommand && [mode[@"enabled"] isEqual:@YES];
-      chip.accessibilityLabel = [@"Mode " stringByAppendingString:option];
+      chip.accessibilityLabel = [@"Mode " stringByAppendingString:[chip titleForState:UIControlStateNormal]];
       [chips addObject:chip];
     }
     GRBlockView *row = [GRBlockView new];
@@ -2230,46 +2254,163 @@ static NSString *GRAttributeValue(NSString *key, id value, NSString *unit) {
   return flow;
 }
 
-// Catalan names for the Ariston entities (matched by the end of the entity ID); others keep their own name.
-static NSString *GRHeaterEntityName(NSDictionary *entity, NSDictionary *heater) {
-  NSString *entityId = GRStr(entity[@"entity_id"]) ?: @"";
-  NSArray *names = @[@[@"anti_legionella_cycle", @"Cicle antilegionel·la"], @[@"is_heating", @"Escalfant"], @[@"average_showers", @"Dutxes disponibles"],
-                     @[@"proc_req_temp", @"Temperatura de procés"], @[@"errors_count", @"Errors"],
-                     @[@"heating_pump_electricity_consumption", @"Consum de la bomba de calor"], @[@"resistor_electricity_consumption", @"Consum de la resistència"],
-                     @[@"max_setpoint_temperature", @"Objectiu màxim permès"], @[@"anti_cooling_temperature", @"Temperatura antigel"],
-                     @[@"permanent_boost", @"Boost permanent"], @[@"night_mode", @"Mode nocturn"], @[@"anti_legionella", @"Antilegionel·la"],
-                     @[@"anti_cooling", @"Antigel"], @[@"_power", @"Alimentació"]];
-  for(NSArray *pair in names) { if([entityId hasSuffix:pair[0]]) { return pair[1]; } }
-  NSString *name = GRShortName(entity, @[]), *prefix = GRShortName(heater, @[]);
-  for(NSString *drop in @[[prefix stringByAppendingString:@" Ariston "], [prefix stringByAppendingString:@" "]]) {
-    if(name.length > drop.length && [name.lowercaseString hasPrefix:drop.lowercaseString]) { name = [name substringFromIndex:drop.length]; break; }
-  }
-  return name.length ? [name stringByReplacingCharactersInRange:NSMakeRange(0, 1) withString:[[name substringToIndex:1] uppercaseString]] : entityId;
+// Short Catalan name of an entity inside the card of its device; others keep their own name without the device's.
+static NSString *GRDeviceEntityName(NSDictionary *entity, NSString *deviceName) {
+  NSString *known = [GRLogic deviceEntityName:entity];
+  if(known) { return known; }
+  NSString *name = GRShortName(entity, @[]), *drop = [deviceName ?: @"" stringByAppendingString:@" "];
+  if(name.length > drop.length && [name.lowercaseString hasPrefix:drop.lowercaseString]) { name = [name substringFromIndex:drop.length]; }
+  return name.length ? [name stringByReplacingCharactersInRange:NSMakeRange(0, 1) withString:[[name substringToIndex:1] uppercaseString]] : GRStr(entity[@"entity_id"]);
 }
 
-// The value of one of the heater's own entities: yes or no for detectors, numbers without a trailing ".0".
-- (NSString *)heaterEntityValue:(NSDictionary *)entity {
-  NSString *domain = GRStr(entity[@"domain"]), *state = GRStr(entity[@"state"]);
-  BOOL fine = [entity[@"status"] isEqual:@"ok"] && self.model.connected;
-  if(!fine) { return [GRLogic stateTextForEntity:entity connected:self.model.connected demo:self.model.demo]; }
-  if([domain isEqualToString:@"binary_sensor"]) { return [state isEqualToString:@"on"] ? @"Sí" : @"No"; }
-  if([domain isEqualToString:@"switch"]) { return [state isEqualToString:@"on"] ? @"Activat" : @"Desactivat"; }
-  NSNumber *number = [GRLogic numericState:entity connected:YES];
-  if(number) {
-    NSString *unit = GRStr(GRDict(entity[@"attributes"])[@"unit_of_measurement"]);
-    if(!unit.length && [GRStr(entity[@"entity_id"]) rangeOfString:@"temperature"].location != NSNotFound) { unit = @"°C"; }
-    NSString *text = [GRFormatNumber(number.doubleValue) stringByReplacingOccurrencesOfString:@"." withString:@","];
-    return unit.length ? [NSString stringWithFormat:@"%@ %@", text, unit] : text;
+// One row of a device card with its control when it has one: a switch, - and + around a number, the current option
+// of a select (it opens the list) or a button. Everything else, or a control still to be verified, only shows its value.
+- (UIView *)controlRow:(NSDictionary *)entity deviceName:(NSString *)deviceName {
+  GRTheme *t = [GRTheme current];
+  __weak GRMainViewController *weakSelf = self;
+  NSString *domain = GRStr(entity[@"domain"]), *entityId = GRStr(entity[@"entity_id"]) ?: @"";
+  NSString *name = GRDeviceEntityName(entity, deviceName);
+  BOOL usable = self.model.connected && ![@[@"unavailable", @"missing", @"pending"] containsObject:GRStr(entity[@"status"]) ?: @"missing"];
+  BOOL canCommand = self.model.connected && !self.model.preview && !self.model.busy;
+  NSString *value = [GRLogic deviceValue:entity connected:self.model.connected];
+  NSDictionary *on = GRControl(entity, @"turn_on"), *off = GRControl(entity, @"turn_off");
+  if(usable && [on[@"enabled"] isEqual:@YES] && [off[@"enabled"] isEqual:@YES]) {
+    UIView *row = [self switchRow:name on:[entity[@"state"] isEqual:@"on"] changed:^(BOOL lit) { [weakSelf sendAction:entity control:lit ? on : off value:nil code:nil]; }];
+    for(UIView *child in row.subviews) { if([child isKindOfClass:[UISwitch class]]) { ((UISwitch *)child).enabled = canCommand; } }
+    return row;
   }
-  return [GRLogic stateTextForEntity:entity connected:YES demo:NO];
+  NSDictionary *press = GRControl(entity, @"press"), *select = GRControl(entity, @"select_option"), *set = GRControl(entity, @"set_value");
+  if(usable && [press[@"enabled"] isEqual:@YES]) { return [self buttonsRow:@[entity] deviceName:deviceName]; }
+  if(usable && [select[@"enabled"] isEqual:@YES]) { return [self choiceRow:name entity:entity control:select]; }
+  if(usable && [set[@"enabled"] isEqual:@YES]) {
+    double low = [GRNum(set[@"min"]) doubleValue], high = [GRNum(set[@"max"]) doubleValue], step = [GRNum(set[@"step"]) doubleValue] > 0 ? [GRNum(set[@"step"]) doubleValue] : 1;
+    NSNumber *pending = _heaterTargets[entityId], *current = pending ?: GRNum(set[@"value"]);
+    GRButton *number = [GRButton buttonWithTitle:current ? [GRLogic quantityText:current.doubleValue entity:entity] : @"—" style:GRButtonStylePlain handler:^(GRButton *b) { [weakSelf openEntity:entityId]; }];
+    __weak GRButton *weakNumber = number;
+    [number setTitleColor:pending ? t.accent : t.text forState:UIControlStateNormal];
+    number.enabled = canCommand;
+    number.accessibilityLabel = [NSString stringWithFormat:@"%@: %@", name, [number titleForState:UIControlStateNormal]];
+    __block double chosen = current ? current.doubleValue : low;
+    __block BOOL known = current != nil;
+    void (^nudge)(double) = ^(double direction) {
+      // The first tap on a setting without a value starts at its minimum.
+      double next = known ? MAX(low, MIN(high, chosen + direction * step)) : low;
+      if(known && next == chosen) { return; }
+      known = YES; chosen = round(next * 1e6) / 1e6;
+      [weakNumber setTitle:[GRLogic quantityText:chosen entity:entity] forState:UIControlStateNormal];
+      [weakNumber setTitleColor:[GRTheme current].accent forState:UIControlStateNormal];
+      [weakSelf scheduleHeater:entity control:set value:chosen delay:1.2];
+    };
+    GRButton *minus = [GRButton buttonWithTitle:@"−" style:GRButtonStyleOutline handler:^(GRButton *b) { nudge(-1); }];
+    GRButton *plus = [GRButton buttonWithTitle:@"+" style:GRButtonStyleOutline handler:^(GRButton *b) { nudge(1); }];
+    number.titleLabel.font = GRDigits(18, UIFontWeightRegular);
+    number.titleLabel.numberOfLines = 1; number.titleLabel.adjustsFontSizeToFitWidth = YES;
+    // The style's side padding is wider than these square buttons.
+    for(GRButton *button in @[minus, plus]) { button.fontSize = 24; button.enabled = canCommand; button.contentEdgeInsets = UIEdgeInsetsZero; }
+    minus.accessibilityLabel = [@"Baixa " stringByAppendingString:name]; plus.accessibilityLabel = [@"Puja " stringByAppendingString:name];
+    UILabel *label = GRLabel(name, GRFont(18, UIFontWeightLight), t.text);
+    label.adjustsFontSizeToFitWidth = YES; label.minimumScaleFactor = .7;
+    GRBlockView *row = [GRBlockView new];
+    for(UIView *view in @[label, number, minus, plus]) { [row addSubview:view]; }
+    row.measure = ^CGFloat(CGFloat width) { return 54; };
+    row.layout = ^(UIView *view) {
+      CGFloat w = view.bounds.size.width, nw = 96;
+      plus.frame = CGRectMake(w - 46, 5, 46, 44); number.frame = CGRectMake(w - 46 - nw, 5, nw, 44); minus.frame = CGRectMake(w - 92 - nw, 5, 46, 44);
+      label.frame = CGRectMake(0, 5, w - 92 - nw - 10, 44);
+    };
+    return row;
+  }
+  BOOL problem = [@[@"unavailable", @"missing"] containsObject:GRStr(entity[@"status"]) ?: @""];
+  if([@[@"button", @"input_button"] containsObject:domain ?: @""] && !problem) { value = @"Per verificar"; }
+  return [self infoRow:name value:value issue:problem];
+}
+
+// Verified buttons (button.*) side by side, such as the oven's start and stop.
+- (UIView *)buttonsRow:(NSArray<NSDictionary *> *)entities deviceName:(NSString *)deviceName {
+  __weak GRMainViewController *weakSelf = self;
+  GRBlockView *row = [GRBlockView new];
+  NSMutableArray *buttons = [NSMutableArray array];
+  for(NSDictionary *entity in entities) {
+    NSDictionary *press = GRControl(entity, @"press");
+    GRButton *button = [GRButton buttonWithTitle:GRDeviceEntityName(entity, deviceName) style:GRButtonStyleOutline handler:^(GRButton *b) { [weakSelf sendAction:entity control:press value:nil code:nil]; }];
+    button.enabled = self.model.connected && !self.model.preview && !self.model.busy;
+    [row addSubview:button]; [buttons addObject:button];
+  }
+  row.measure = ^CGFloat(CGFloat width) { return 62; };
+  row.layout = ^(UIView *view) {
+    CGFloat w = floor((view.bounds.size.width - 10 * (buttons.count - 1)) / buttons.count);
+    for(NSUInteger i = 0; i < buttons.count; i++) { [buttons[i] setFrame:CGRectMake(i * (w + 10), 6, w, 50)]; }
+  };
+  return row;
+}
+
+// Name on the left and the current option on the right; a tap opens the list of options in the drawer.
+- (UIView *)choiceRow:(NSString *)name entity:(NSDictionary *)entity control:(NSDictionary *)control {
+  GRTheme *t = [GRTheme current];
+  __weak GRMainViewController *weakSelf = self;
+  NSString *entityId = GRStr(entity[@"entity_id"]) ?: @"", *action = GRStr(control[@"action"]) ?: @"";
+  NSString *current = [GRLogic optionText:GRStr(control[@"value"])];
+  GRRowControl *row = [GRRowControl new];
+  UILabel *label = GRLabel(name, GRFont(18, UIFontWeightLight), t.text), *value = GRLabel([current stringByAppendingString:@"  ›"], GRFont(16, UIFontWeightRegular), t.accent);
+  value.textAlignment = NSTextAlignmentRight;
+  for(UILabel *text in @[label, value]) { text.adjustsFontSizeToFitWidth = YES; text.minimumScaleFactor = .7; }
+  GRBlockView *block = [GRBlockView new];
+  [row addSubview:label]; [row addSubview:value]; [block addSubview:row];
+  row.isAccessibilityElement = YES; row.accessibilityTraits = UIAccessibilityTraitButton;
+  row.accessibilityLabel = [NSString stringWithFormat:@"%@: %@", name, current];
+  row.enabled = self.model.connected && !self.model.preview && !self.model.busy && [control[@"enabled"] isEqual:@YES];
+  GROnEvent(row, UIControlEventTouchUpInside, ^{ [weakSelf openChoice:entityId action:action title:name]; });
+  block.measure = ^CGFloat(CGFloat width) { return 51; };
+  block.layout = ^(UIView *view) {
+    CGFloat w = view.bounds.size.width, vw = MIN(w * .6, ceil([value sizeThatFits:CGSizeZero].width));
+    row.frame = view.bounds;
+    value.frame = CGRectMake(w - vw, 0, vw, 51); label.frame = CGRectMake(0, 0, w - vw - 12, 51);
+  };
+  return block;
+}
+
+- (NSDictionary *)entityWithId:(NSString *)entityId {
+  for(NSDictionary *entity in self.model.entities) { if([entity[@"entity_id"] isEqual:entityId]) { return entity; } }
+  return nil;
+}
+
+// Drawer with every option of a select or mode as a large button; one tap sends it.
+- (void)openChoice:(NSString *)entityId action:(NSString *)action title:(NSString *)title {
+  NSDictionary *entity = [self entityWithId:entityId], *control = GRControl(entity, action);
+  NSString *eyebrow = GRStr(entity[@"device_name"]).uppercaseString ?: @"TRIA UNA OPCIÓ";
+  GRFlowView *parent = [self openModal:title eyebrow:eyebrow type:@"choice" modalId:[NSString stringWithFormat:@"%@|%@", entityId, action]];
+  __weak GRMainViewController *weakSelf = self;
+  NSString *selected = GRStr(control[@"value"]);
+  CGFloat top = 8;
+  for(id option in GRArray(control[@"options"]) ?: @[]) {
+    if(!GRStr(option)) { continue; }
+    GRButton *button = [GRButton buttonWithTitle:[GRLogic optionText:option] style:GRButtonStyleSegment handler:^(GRButton *b) {
+      [weakSelf closeModal];
+      if(![option isEqual:selected]) { [weakSelf sendAction:entity control:control value:option code:nil]; }
+    }];
+    button.fontSize = 18;
+    button.selectedLook = [option isEqual:selected];
+    button.enabled = [control[@"enabled"] isEqual:@YES] && self.model.connected && !self.model.preview;
+    [parent addView:button top:top height:50];
+    top = 8;
+  }
+  if(!control) { [parent addView:[self note:@"Aquest control ja no està disponible."] top:12]; }
+  [self finishModal];
+}
+
+// Drawer with a single entity, to set a number with a slider.
+- (void)openEntity:(NSString *)entityId {
+  NSDictionary *entity = [self entityWithId:entityId];
+  if(!entity) { [self closeModal]; return; }
+  GRFlowView *parent = [self openModal:GRDeviceEntityName(entity, GRStr(entity[@"device_name"])) eyebrow:GRStr(entity[@"device_name"]).uppercaseString ?: @"A CASA" type:@"entity" modalId:entityId];
+  [self addEntities:@[entity] to:parent];
+  [self finishModal];
 }
 
 // Second page: what the dial does not show, the heater's own data and its switches (with a switch when verified).
 - (NSArray<GRFlowView *> *)heaterInfoCards:(NSDictionary *)heater {
-  __weak GRMainViewController *weakSelf = self;
   NSDictionary *a = GRDict(heater[@"attributes"]) ?: @{};
   BOOL ok = [heater[@"status"] isEqual:@"ok"] && self.model.connected;
-  BOOL canCommand = self.model.connected && !self.model.preview && !self.model.busy;
   NSString *unit = GRStr(a[@"temperature_unit"]) ?: @"°C";
   GRFlowView *data = [self card:@"DADES" note:@""];
   data.fillsPages = YES;
@@ -2286,32 +2427,26 @@ static NSString *GRHeaterEntityName(NSDictionary *entity, NSDictionary *heater) 
       first = NO;
     }
   }
-  GRFlowView *switches = [self card:@"INTERRUPTORS" note:@""];
-  switches.fillsPages = YES;
-  BOOL firstSwitch = YES;
-  for(NSDictionary *entity in [self entitiesOfHeater:heater]) {
-    NSString *name = GRHeaterEntityName(entity, heater);
-    BOOL fine = [entity[@"status"] isEqual:@"ok"] && self.model.connected;
-    if([GRStr(entity[@"domain"]) isEqualToString:@"switch"]) {
-      NSDictionary *on = GRControl(entity, @"turn_on"), *off = GRControl(entity, @"turn_off");
-      UIView *row = nil;
-      if(fine && [on[@"enabled"] isEqual:@YES] && [off[@"enabled"] isEqual:@YES]) {
-        row = [self switchRow:name on:[entity[@"state"] isEqual:@"on"] changed:^(BOOL value) { [weakSelf sendAction:entity control:value ? on : off value:nil code:nil]; }];
-        for(UIView *child in row.subviews) { if([child isKindOfClass:[UISwitch class]]) { ((UISwitch *)child).enabled = canCommand; } }
-      } else {
-        row = [self infoRow:name value:[self heaterEntityValue:entity] issue:!fine];
-      }
-      [switches addView:row top:firstSwitch ? 10 : 0];
-      firstSwitch = NO;
-    } else {
-      [data addView:[self infoRow:name value:[self heaterEntityValue:entity] issue:!fine] top:first ? 10 : 0];
-      first = NO;
-    }
+  NSString *title = @"INTERRUPTORS";
+  NSArray *related = [self entitiesOfHeater:heater];
+  for(NSDictionary *entity in related) { if([self isAdjustable:entity]) { title = @"CONTROLS"; } }
+  GRFlowView *controls = [self card:title note:@""];
+  controls.fillsPages = YES;
+  BOOL firstControl = YES;
+  for(NSDictionary *entity in related) {
+    BOOL control = [self isAdjustable:entity] || [@[@"switch", @"input_boolean"] containsObject:GRStr(entity[@"domain"]) ?: @""];
+    [control ? controls : data addView:[self controlRow:entity deviceName:GRShortName(heater, @[])] top:(control ? firstControl : first) ? 10 : 0];
+    if(control) { firstControl = NO; } else { first = NO; }
   }
   NSMutableArray *cards = [NSMutableArray array];
   if(!first) { [cards addObject:data]; }
-  if(!firstSwitch) { [cards addObject:switches]; }
+  if(!firstControl) { [cards addObject:controls]; }
   return cards;
+}
+
+// Numbers, selects and buttons: settings of a device that are not switches.
+- (BOOL)isAdjustable:(NSDictionary *)entity {
+  return [@[@"number", @"input_number", @"select", @"input_select", @"button", @"input_button"] containsObject:GRStr(entity[@"domain"]) ?: @""];
 }
 
 // One card per device of a transmitter (remote_buttons remote.x:device:command:Label), so the TV and the
@@ -2396,12 +2531,138 @@ static NSString *GRHeaterEntityName(NSDictionary *entity, NSDictionary *heater) 
   }
 }
 
+// Heating and air conditioning (climate.*): the dial first, then the fan, its settings and everything it measures.
+- (void)renderHVAC {
+  NSArray *devices = [self entitiesInDomain:@"climate"];
+  NSString *only = devices.count == 1 ? GRStr(devices[0][@"device_name"]) : nil;
+  [_viewFlow addView:[self pageTitle:only ?: @"Climatització"] top:0 height:52];
+  if(!devices.count) { [_viewFlow addView:[self note:@"Afegeix la calefacció o l’aire condicionat (climate.*) a entity_ids, i el ventilador, els sensors i els ajustos del mateix aparell si els vols veure aquí."] top:16]; return; }
+  for(NSDictionary *climate in devices) {
+    NSString *name = GRStr(climate[@"device_name"]) ?: GRShortName(climate, @[]);
+    if(devices.count > 1) { [_viewFlow addView:[self sectionLabel:name.uppercaseString] top:16]; }
+    NSDictionary *a = GRDict(climate[@"attributes"]) ?: @{}, *fan = nil, *night = nil;
+    NSNumber *humidity = GRNum(a[@"current_humidity"]);
+    NSArray *related = [GRLogic entities:self.model.entities ofDevice:GRStr(climate[@"device"]) except:GRStr(climate[@"entity_id"])];
+    BOOL ok = [climate[@"status"] isEqual:@"ok"] && self.model.connected;
+    for(NSDictionary *entity in related) {
+      if([entity[@"domain"] isEqual:@"fan"]) { fan = fan ?: entity; }
+      if([entity[@"domain"] isEqual:@"switch"] && [GRStr(entity[@"entity_id"]) hasSuffix:@"_night_mode"]) { night = entity; }
+      if(!humidity && [GRDict(entity[@"attributes"])[@"device_class"] isEqual:@"humidity"]) { humidity = [GRLogic numericState:entity connected:self.model.connected]; }
+    }
+    GRTheme *t = [GRTheme current];
+    NSNumber *current = ok ? GRNum(a[@"current_temperature"]) : nil;
+    NSString *doing = GRStr(a[@"hvac_action"]);
+    UIView *room = [self heaterFigure:@"ARA" value:current ? GRDegrees(current.doubleValue) : @"—" detail:ok ? [GRLogic optionText:doing ?: GRStr(climate[@"state"])] : @""
+                                color:[doing isEqualToString:@"heating"] ? t.accent : t.text alignRight:NO];
+    UIView *damp = [self heaterFigure:@"HUMITAT" value:humidity ? [NSString stringWithFormat:@"%ld%%", GRRound(humidity.doubleValue)] : @"—" detail:@"" color:t.text alignRight:NO];
+    ((UILabel *)damp.subviews[1]).font = GRDigits(38, UIFontWeightThin);
+    NSMutableArray *right = [NSMutableArray array];
+    NSDictionary *on = GRControl(climate, @"turn_on"), *off = GRControl(climate, @"turn_off");
+    if(ok && on && off) { [right addObject:[self switchRow:@"Encès" entity:climate on:on off:off value:![climate[@"state"] isEqual:@"off"]]]; }
+    NSDictionary *swing = GRControl(fan, @"oscillate_on"), *still = GRControl(fan, @"oscillate_off");
+    if(swing && still) { [right addObject:[self switchRow:@"Oscil·lació" entity:fan on:swing off:still value:[GRDict(fan[@"attributes"])[@"oscillating"] isEqual:@YES]]]; }
+    NSDictionary *nightOn = GRControl(night, @"turn_on"), *nightOff = GRControl(night, @"turn_off");
+    if(nightOn && nightOff) { [right addObject:[self switchRow:@"Mode nocturn" entity:night on:nightOn off:nightOff value:[night[@"state"] isEqual:@"on"]]]; }
+    [_viewFlow addView:[self dialHero:climate current:current left:@[room, damp] right:right mode:GRControl(climate, @"set_hvac_mode")] top:12];
+
+    GRFlowView *controls = [self card:@"VENTILADOR I AJUSTOS" note:@""];
+    controls.fillsPages = YES;
+    BOOL any = NO;
+    for(NSDictionary *source in fan ? @[fan, climate] : @[climate]) {
+      BOOL fine = [source[@"status"] isEqual:@"ok"] && self.model.connected;
+      for(id item in GRArray(source[@"controls"]) ?: @[]) {
+        NSDictionary *control = GRDict(item);
+        NSString *action = GRStr(control[@"action"]);
+        if(!fine || [@[@"set_temperature", @"set_hvac_mode"] containsObject:action ?: @""]) { continue; }
+        if([action isEqualToString:@"set_percentage"]) {
+          GRWrapView *buttons = nil;
+          _controlReasons = [NSMutableOrderedSet orderedSet];
+          [self addControl:control entity:source to:controls buttons:&buttons];
+          for(NSString *reason in _controlReasons) { [controls addView:[self note:reason] top:8]; }
+          _controlReasons = nil;
+          any = YES;
+        } else if([control[@"kind"] isEqual:@"select"]) {
+          NSString *label = GRStr(control[@"label"]) ?: action;
+          UIView *row = [control[@"enabled"] isEqual:@YES] ? [self choiceRow:label entity:source control:control] : [self infoRow:label value:[GRLogic optionText:GRStr(control[@"value"])] issue:NO];
+          [controls addView:row top:any ? 0 : 10];
+          any = YES;
+        }
+      }
+    }
+    GRFlowView *data = [self card:@"AIRE I ESTAT" note:@""];
+    data.fillsPages = YES;
+    BOOL anyData = NO;
+    NSMutableArray *faults = [NSMutableArray array];
+    NSUInteger watched = 0;
+    for(NSDictionary *entity in related) {
+      NSString *domain = GRStr(entity[@"domain"]) ?: @"";
+      if(entity == fan || entity == night) { continue; }
+      // The dial page already shows the room's temperature and humidity.
+      if([entity[@"category"] isEqual:@"climate"]) { continue; }
+      // A dozen fault detectors read better as one row: "Avaries: Cap" or the ones that are on.
+      if([domain isEqualToString:@"binary_sensor"] && [GRDict(entity[@"attributes"])[@"device_class"] isEqual:@"problem"]) {
+        if([entity[@"status"] isEqual:@"ok"]) { watched++; }
+        if([entity[@"status"] isEqual:@"ok"] && [entity[@"state"] isEqual:@"on"]) { [faults addObject:GRDeviceEntityName(entity, name)]; }
+        continue;
+      }
+      BOOL control = [self isAdjustable:entity] || [@[@"switch", @"input_boolean"] containsObject:domain];
+      [control ? controls : data addView:[self controlRow:entity deviceName:name] top:(control ? any : anyData) ? 0 : 10];
+      if(control) { any = YES; } else { anyData = YES; }
+    }
+    if(watched || faults.count) {
+      [data addView:[self infoRow:@"Avaries" value:faults.count ? [faults componentsJoinedByString:@", "] : @"Cap" issue:faults.count > 0] top:anyData ? 0 : 10];
+      anyData = YES;
+    }
+    NSMutableArray *cards = [NSMutableArray array];
+    if(any) { [cards addObject:controls]; }
+    if(anyData) { [cards addObject:data]; }
+    [self addCards:cards];
+  }
+}
+
+// Kitchen and other appliances named in the "appliances" option: per device, its controls and what it reports.
+- (void)renderAppliances {
+  [_viewFlow addView:[self pageTitle:@"Electrodomèstics"] top:0 height:52];
+  NSMutableArray *order = [NSMutableArray array];
+  NSMutableDictionary<NSString *, NSMutableArray *> *groups = [NSMutableDictionary dictionary];
+  for(NSDictionary *entity in [GRLogic entities:self.model.entities inCategory:@"appliances"]) {
+    NSString *device = GRStr(entity[@"device"]);
+    if(!device) { continue; }
+    if(!groups[device]) { groups[device] = [NSMutableArray array]; [order addObject:device]; }
+    [groups[device] addObject:entity];
+  }
+  if(!order.count) { [_viewFlow addView:[self note:@"Afegeix les entitats del forn, la fregidora o qualsevol altre aparell a entity_ids i posa nom a l’aparell a appliances (part_de_l_id:Nom)."] top:16]; return; }
+  for(NSString *device in order) {
+    NSArray *entities = groups[device];
+    NSString *name = GRStr([entities.firstObject objectForKey:@"device_name"]) ?: device;
+    GRFlowView *controls = [self card:name.uppercaseString note:@"Controls"], *data = [self card:name.uppercaseString note:@"Estat"];
+    controls.fillsPages = data.fillsPages = YES;
+    BOOL any = NO, anyData = NO;
+    NSMutableArray *buttons = [NSMutableArray array];
+    for(NSDictionary *entity in entities) { if([GRControl(entity, @"press")[@"enabled"] isEqual:@YES]) { [buttons addObject:entity]; } }
+    if(buttons.count > 3) { [buttons removeAllObjects]; }
+    if(buttons.count) { [controls addView:[self buttonsRow:buttons deviceName:name] top:10]; any = YES; }
+    for(NSDictionary *entity in entities) {
+      if([buttons containsObject:entity]) { continue; }
+      BOOL control = [self isAdjustable:entity] || [@[@"switch", @"input_boolean"] containsObject:GRStr(entity[@"domain"]) ?: @""];
+      [control ? controls : data addView:[self controlRow:entity deviceName:name] top:(control ? any : anyData) ? 0 : 10];
+      if(control) { any = YES; } else { anyData = YES; }
+    }
+    NSMutableArray *cards = [NSMutableArray array];
+    if(any) { [cards addObject:controls]; }
+    if(anyData) { [cards addObject:data]; }
+    [self addCards:cards];
+  }
+}
+
 // One card per fan, with the light of the same name when there is one (CREATE ceiling fans with a light).
 - (void)renderFans {
   [_viewFlow addView:[self pageTitle:@"Ventiladors"] top:0 height:52];
   NSArray *lights = [self entitiesInDomain:@"light"];
   NSMutableArray *cards = [NSMutableArray array];
   for(NSDictionary *fan in [self entitiesInDomain:@"fan"]) {
+    // A fan heater or an air conditioner has its own page.
+    if([fan[@"category"] isEqual:@"hvac"]) { continue; }
     NSString *objectId = [GRStr(fan[@"entity_id"]) componentsSeparatedByString:@"."].lastObject;
     NSMutableArray *items = [NSMutableArray arrayWithObject:fan];
     for(NSDictionary *light in lights) {
@@ -2409,7 +2670,18 @@ static NSString *GRHeaterEntityName(NSDictionary *entity, NSDictionary *heater) 
     }
     NSString *room = GRStr([GRLogic roomWithId:GRStr(fan[@"room"]) ?: @""][@"name"]);
     GRFlowView *card = [self card:room ? room.uppercaseString : @"VENTILADOR" note:@""];
+    // Modes and direction are rows that open their list, not a field with an Apply button.
+    NSMutableDictionary *plain = [fan mutableCopy];
+    NSMutableArray *kept = [NSMutableArray array], *selects = [NSMutableArray array];
+    for(id control in GRArray(fan[@"controls"]) ?: @[]) { [([GRDict(control)[@"kind"] isEqual:@"select"] ? selects : kept) addObject:control]; }
+    plain[@"controls"] = kept; items[0] = plain;
     [self addEntities:items to:card];
+    for(NSDictionary *control in selects) {
+      if([control[@"enabled"] isEqual:@YES]) { [card addView:[self choiceRow:GRStr(control[@"label"]) ?: @"Mode" entity:fan control:control] top:4]; }
+    }
+    for(NSDictionary *entity in [GRLogic entities:self.model.entities ofDevice:GRStr(fan[@"device"]) except:GRStr(fan[@"entity_id"])]) {
+      if(![@[@"light", @"fan"] containsObject:GRStr(entity[@"domain"]) ?: @""]) { [card addView:[self controlRow:entity deviceName:GRShortName(fan, @[])] top:4]; }
+    }
     [cards addObject:card];
   }
   if(!cards.count) { [_viewFlow addView:[self note:@"Afegeix els ventiladors (fan.*) a entity_ids. Si no publiquen percentage_step, indica’n les velocitats a fan_speeds (fan.entitat:6)."] top:16]; return; }
@@ -2736,6 +3008,11 @@ static NSString *GRHeaterEntityName(NSDictionary *entity, NSDictionary *heater) 
   if([type isEqualToString:@"category"]) { [self openCategory:_modal[@"id"] title:_modal[@"title"]]; }
   else if([type isEqualToString:@"room"]) { [self openRoom:_modal[@"id"]]; }
   else if([type isEqualToString:@"audit"]) { [self showAudit]; }
+  else if([type isEqualToString:@"entity"]) { [self openEntity:_modal[@"id"]]; }
+  else if([type isEqualToString:@"choice"]) {
+    NSArray *parts = [_modal[@"id"] componentsSeparatedByString:@"|"];
+    [self openChoice:parts.firstObject action:parts.lastObject title:_modal[@"title"]];
+  }
   else if([type isEqualToString:@"alarm"]) { [self closeModal]; return; }
   [self layoutModal];
   CGFloat maxY = MAX(0, _modalScroll.contentSize.height - _modalScroll.bounds.size.height + _modalScroll.contentInset.bottom);
@@ -2796,6 +3073,7 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
   if(!state) { return NO; }
   if([domain isEqualToString:@"alarm_control_panel"]) { return [state hasPrefix:@"armed"] || [state isEqualToString:@"triggered"]; }
   if([domain isEqualToString:@"media_player"]) { return [state isEqualToString:@"playing"]; }
+  if([domain isEqualToString:@"climate"]) { return ![state isEqualToString:@"off"]; }
   if([@[@"light", @"switch", @"input_boolean", @"fan"] containsObject:domain ?: @""]) { return [state isEqualToString:@"on"]; }
   return NO;
 }
@@ -2916,10 +3194,12 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
       chip.accessibilityLabel = [NSString stringWithFormat:@"Velocitat %ld", (long)i];
       [row addSubview:chip]; [chips addObject:chip];
     }
-    row.measure = ^CGFloat(CGFloat width) { return 52; };
+    // More than six speeds (Dyson: 10) go in two rows, so each button stays wide enough for a finger.
+    NSUInteger perRow = chips.count > 6 ? (chips.count + 1) / 2 : chips.count;
+    row.measure = ^CGFloat(CGFloat width) { return chips.count > perRow ? 104 : 52; };
     row.layout = ^(UIView *view) {
-      CGFloat w = floor((view.bounds.size.width - 8 * (chips.count - 1)) / chips.count);
-      for(NSUInteger i = 0; i < chips.count; i++) { [chips[i] setFrame:CGRectMake(i * (w + 8), 0, w, 52)]; }
+      CGFloat w = floor((view.bounds.size.width - 8 * (perRow - 1)) / perRow), h = chips.count > perRow ? 48 : 52;
+      for(NSUInteger i = 0; i < chips.count; i++) { [chips[i] setFrame:CGRectMake((i % perRow) * (w + 8), (i / perRow) * (h + 8), w, h)]; }
     };
     [group addView:row top:8];
   } else if([kind isEqualToString:@"range"]) {
@@ -2947,6 +3227,7 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
       if([action isEqualToString:@"set_percentage"]) { return [NSString stringWithFormat:@"%@ %%", GRFormatNumber(value)]; }
       if([action isEqualToString:@"color_temp_kelvin"]) { return [NSString stringWithFormat:@"%@ K", GRFormatNumber(value)]; }
       if([action isEqualToString:@"set_temperature"]) { return [NSString stringWithFormat:@"%@ °", GRFormatNumber(value)]; }
+      if([action isEqualToString:@"set_value"]) { return [GRLogic quantityText:value entity:entity]; }
       return GRFormatNumber(value);
     };
     NSString *title = [[label stringByReplacingOccurrencesOfString:@" (K)" withString:@""] stringByReplacingOccurrencesOfString:@" (%)" withString:@""];
@@ -2971,17 +3252,17 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
     if(![options containsObject:selected]) { selected = GRStr(options.firstObject); }
     GRButton *field = [GRButton buttonWithTitle:nil style:GRButtonStyleAction handler:nil];
     field.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-    [field setTitle:[NSString stringWithFormat:@"%@  ▾", selected ?: @""] forState:UIControlStateNormal];
+    [field setTitle:[NSString stringWithFormat:@"%@  ▾", [GRLogic optionText:selected]] forState:UIControlStateNormal];
     field.enabled = enabled;
     field.accessibilityLabel = label;
     field.handler = ^(GRButton *button) {
       UIAlertController *sheet = [UIAlertController alertControllerWithTitle:label message:nil preferredStyle:UIAlertControllerStyleActionSheet];
       for(NSString *option in options) {
         if(![option isKindOfClass:[NSString class]]) { continue; }
-        [sheet addAction:[UIAlertAction actionWithTitle:option style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [sheet addAction:[UIAlertAction actionWithTitle:[GRLogic optionText:option] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
           selected = option;
           weakSelf.modalDirtyFlag = YES;
-          [button setTitle:[NSString stringWithFormat:@"%@  ▾", option] forState:UIControlStateNormal];
+          [button setTitle:[NSString stringWithFormat:@"%@  ▾", [GRLogic optionText:option]] forState:UIControlStateNormal];
         }]];
       }
       [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel·la" style:UIAlertActionStyleCancel handler:nil]];
@@ -2989,7 +3270,7 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
       sheet.popoverPresentationController.sourceRect = button.bounds;
       [weakSelf presentViewController:sheet animated:YES completion:nil];
     };
-    GRButton *submit = [GRButton buttonWithTitle:@"Aplica el mode" style:GRButtonStyleAction handler:^(GRButton *b) { act(selected); }];
+    GRButton *submit = [GRButton buttonWithTitle:[action isEqualToString:@"select_option"] ? @"Aplica" : @"Aplica el mode" style:GRButtonStyleAction handler:^(GRButton *b) { act(selected); }];
     submit.enabled = enabled;
     [group addView:GRLabel(label, GRFont(13, UIFontWeightRegular), t.muted) top:14];
     [group addView:field top:8];
@@ -3085,6 +3366,21 @@ static BOOL GRIsActiveState(NSString *domain, NSString *state) {
     [self rebuildModal];
     return;
   }
+  if([GRLogic action:GRStr(control[@"action"]) needsConfirmationFor:entity]) {
+    NSString *device = GRStr(entity[@"device_name"]) ?: GRShortName(entity, @[]);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:device message:[NSString stringWithFormat:@"%@: s’enviarà l’ordre a l’aparell. Comprova que es pot engegar sense perill.", GRDeviceEntityName(entity, device)]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak GRMainViewController *weakController = self;
+    // Cancelling draws the page again, so a switch goes back to its real position.
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel·la" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { [weakController renderView]; [weakController rebuildModal]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Engega" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [weakController deliverAction:entity control:control value:value code:code]; }]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return;
+  }
+  [self deliverAction:entity control:control value:value code:code];
+}
+
+- (void)deliverAction:(NSDictionary *)entity control:(NSDictionary *)control value:(id)value code:(NSString *)code {
   [self.view endEditing:YES];
   [self setControlsEnabled:NO in:_modalFlow];
   _modalDirty = NO;

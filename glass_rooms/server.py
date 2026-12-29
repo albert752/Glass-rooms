@@ -40,6 +40,8 @@ except ImportError:
 UPSTREAM = "http://supervisor/core/api"
 APP_TOKEN_PATTERN = r"[A-Za-z0-9_-]{32,128}"
 MAX_BODY = 4096
+# Entities are limited to 256, but each one may need several verified_actions.
+LIST_LIMIT = 1024
 ARM_FEATURES = {
     "alarm_arm_home": (1, "Armar a casa"),
     "alarm_arm_away": (2, "Armar fora"),
@@ -53,13 +55,31 @@ ACTION_NAMES = {
     "scene": {"turn_on"},
     "alarm_control_panel": set(ARM_FEATURES) | {"alarm_disarm"},
     "water_heater": {"set_operation_mode", "set_temperature", "turn_on", "turn_off", "set_away_mode"},
-    "fan": {"turn_on", "turn_off", "set_percentage"},
+    "fan": {"turn_on", "turn_off", "set_percentage", "oscillate", "set_direction", "set_preset_mode"},
+    "climate": {"turn_on", "turn_off", "set_hvac_mode", "set_temperature", "set_fan_mode", "set_preset_mode", "set_swing_mode"},
+    "number": {"set_value"},
+    "input_number": {"set_value"},
+    "select": {"select_option"},
+    "input_select": {"select_option"},
+    "button": {"press"},
+    "input_button": {"press"},
     "media_player": {"turn_on", "turn_off", "media_play", "media_pause", "volume_set"},
     # The panel can only silence a siren; turn_on is listed so a verified entry never exposes it.
     "siren": {"turn_on", "turn_off"},
     # Remotes only send the commands listed in remote_buttons, never a free command.
     "remote": {"send_command"},
 }
+# Service field that carries the chosen value of each range or select control.
+RANGE_FIELDS = {"brightness": "brightness", "color_temp_kelvin": "color_temp_kelvin", "set_percentage": "percentage",
+                "volume_set": "volume_level", "set_temperature": "temperature", "set_value": "value"}
+SELECT_FIELDS = {"set_operation_mode": "operation_mode", "set_hvac_mode": "hvac_mode", "set_fan_mode": "fan_mode",
+                 "set_preset_mode": "preset_mode", "set_swing_mode": "swing_mode", "set_direction": "direction",
+                 "select_option": "option"}
+# These domains report "unknown" until they are used for the first time, and can be used anyway.
+USABLE_WHEN_UNKNOWN = {"scene", "button", "input_button"}
+# A rejected order blocks a light, fan... until it reports a new state. These domains keep their state after a
+# rejected order (an oven refuses a remote start with the door open), so they would stay blocked for good.
+NEVER_BLOCKED = {"climate", "number", "input_number", "select", "input_select", "button", "input_button"}
 ATTRS = {
     "light": {"supported_features", "supported_color_modes", "brightness", "color_mode", "friendly_name",
               "color_temp_kelvin", "min_color_temp_kelvin", "max_color_temp_kelvin"},
@@ -67,13 +87,24 @@ ATTRS = {
     "input_boolean": {"friendly_name"},
     "scene": {"friendly_name"},
     "alarm_control_panel": {"supported_features", "code_format", "code_arm_required", "friendly_name"},
-    "sensor": {"unit_of_measurement", "device_class", "friendly_name"},
+    # free_ebikes and empty_slots: bike sharing stations (CityBikes, Bicing).
+    "sensor": {"unit_of_measurement", "device_class", "friendly_name", "free_ebikes", "empty_slots"},
     "binary_sensor": {"device_class", "friendly_name"},
     "script": {"friendly_name"},
     "water_heater": {"supported_features", "current_temperature", "temperature_unit", "friendly_name",
                      "operation_mode", "operation_list", "temperature", "target_temp_high", "target_temp_low",
                      "min_temp", "max_temp", "target_temp_step", "away_mode"},
-    "fan": {"supported_features", "percentage", "percentage_step", "friendly_name"},
+    "fan": {"supported_features", "percentage", "percentage_step", "friendly_name", "oscillating", "direction",
+            "preset_mode", "preset_modes"},
+    "climate": {"supported_features", "friendly_name", "temperature_unit", "hvac_modes", "hvac_action", "temperature",
+                "current_temperature", "current_humidity", "target_temp_step", "min_temp", "max_temp",
+                "fan_mode", "fan_modes", "preset_mode", "preset_modes", "swing_mode", "swing_modes"},
+    "number": {"friendly_name", "min", "max", "step", "unit_of_measurement", "device_class"},
+    "input_number": {"friendly_name", "min", "max", "step", "unit_of_measurement"},
+    "select": {"friendly_name", "options"},
+    "input_select": {"friendly_name", "options"},
+    "button": {"friendly_name", "device_class"},
+    "input_button": {"friendly_name"},
     "media_player": {"supported_features", "volume_level", "is_volume_muted", "media_title", "media_artist", "friendly_name"},
     # Cameras never expose entity_picture or access_token: images go through /api/camera only.
     "camera": {"friendly_name"},
@@ -142,7 +173,7 @@ def authority(value):
 
 def list_option(options, name):
     value = options.get(name, [])
-    if not isinstance(value, list) or len(value) > 256 or any(not isinstance(v, str) for v in value):
+    if not isinstance(value, list) or len(value) > LIST_LIMIT or any(not isinstance(v, str) for v in value):
         raise ValueError("L'opció " + name + " ha de ser una llista de text.")
     return value
 
@@ -160,6 +191,9 @@ class Settings:
         self.room_assignments = {}
         self.remote_buttons = {}
         self.fan_speeds = {}
+        self.outdoor = set()
+        self.devices = {}
+        self.device_of = {}
         self.alarm_modes = set()
         self.arm_code = "unknown"
         self.disarm_code = "unknown"
@@ -185,7 +219,7 @@ class Settings:
         if not isinstance(options, dict):
             raise ValueError("Les opcions han de ser un objecte JSON.")
         known = {"panel_pin", "app_token", "allowed_hosts", "allowed_networks", "verified_actions", "room_assignments",
-                 "light_entity_ids", "entity_ids", "remote_buttons", "fan_speeds",
+                 "light_entity_ids", "entity_ids", "remote_buttons", "fan_speeds", "appliances", "outdoor_entity_ids",
                  "alarm_modes", "alarm_arm_code", "alarm_disarm_code", "tls_certfile", "tls_keyfile"}
         if set(options) - known:
             raise ValueError("Hi ha opcions desconegudes; reviseu la configuració.")
@@ -256,6 +290,19 @@ class Settings:
                     or not 2 <= int(count) <= 10 or entity_id in self.fan_speeds):
                 raise ValueError("fan_speeds ha de tenir el format fan.entitat:N, amb N de 2 a 10, un cop per ventilador.")
             self.fan_speeds[entity_id] = int(count)
+        # "forn:Forn": every entity whose ID contains "forn" as whole words belongs to the appliance "Forn".
+        labels = {}
+        for item in list_option(options, "appliances"):
+            token, separator, label = item.partition(":")
+            if (not separator or not re.fullmatch(r"[a-z0-9]+(?:_+[a-z0-9]+)*", token) or len(token) > 120 or token in labels
+                    or not re.fullmatch(r"[^:\x00-\x1f]{1,40}", label.strip())):
+                raise ValueError("appliances ha de tenir el format part_de_l_id:Nom, un cop per aparell.")
+            labels[token] = label.strip()
+        self.group_devices(labels)
+        for entity_id in list_option(options, "outdoor_entity_ids"):
+            if self.by_id.get(entity_id, {}).get("domain") != "sensor":
+                raise ValueError("outdoor_entity_ids només admet sensors que també siguin a entity_ids.")
+            self.outdoor.add(entity_id)
         self.alarm_modes = set(list_option(options, "alarm_modes"))
         if not self.alarm_modes <= set(ARM_FEATURES):
             raise ValueError("alarm_modes conté un mode no admès.")
@@ -273,6 +320,25 @@ class Settings:
                 if (Path("/ssl") / filename).resolve().parent != Path("/ssl").resolve():
                     raise ValueError("Els fitxers TLS han de romandre dins de /ssl.")
             self.tls_cert, self.tls_key = str(Path("/ssl") / cert), str(Path("/ssl") / key)
+
+    def group_devices(self, labels):
+        """Entities of one device: named in appliances, or sharing the object ID of a climate, water heater or fan."""
+        tokens = dict(labels)
+        for item in self.catalog:
+            if item["domain"] in {"climate", "water_heater", "fan"}:
+                tokens.setdefault(item["entity_id"].split(".", 1)[1], None)
+        for item in self.catalog:
+            padded = "_" + item["entity_id"].split(".", 1)[1] + "_"
+            matches = [token for token in tokens if "_" + token + "_" in padded]
+            if matches:
+                self.device_of[item["entity_id"]] = max(matches, key=len)
+        if set(labels) - set(self.device_of.values()):
+            raise ValueError("appliances conté un aparell sense cap entitat configurada.")
+        for token in set(self.device_of.values()):
+            domains = {item["domain"] for item in self.catalog if self.device_of.get(item["entity_id"]) == token}
+            kind = ("hvac" if "climate" in domains else "water" if "water_heater" in domains
+                    else "appliances" if token in labels else None)
+            self.devices[token] = {"name": tokens[token], "category": kind}
 
     @property
     def scheme(self):
@@ -308,13 +374,13 @@ class HAClient:
         self._token = token
         self._opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, timeout=4):
         data = None if payload is None else json.dumps(payload, allow_nan=False).encode("utf-8")
         req = request.Request(UPSTREAM + path, data=data, headers={
             "Authorization": "Bearer " + self._token,
             "Content-Type": "application/json", "Accept": "application/json"})
         try:
-            with self._opener.open(req, timeout=4) as response:
+            with self._opener.open(req, timeout=timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise PublicError("La resposta de Home Assistant supera el límit admès.", 502)
@@ -351,7 +417,9 @@ class HAClient:
         return indexed, available, version if short_string(version, 60) else None
 
     def call(self, domain, service, payload):
-        self._request("/services/" + domain + "/" + service, payload)
+        # Home Assistant answers when the device has taken the order; cloud devices (oven, air fryer) need longer.
+        # With the previous read (4 s) it still fits in the 15 s the iPad waits.
+        self._request("/services/" + domain + "/" + service, payload, timeout=4 if domain == "light" else 10)
 
     def camera_image(self, entity_id):
         """Current still image of a configured camera, as (bytes, content type)."""
@@ -434,9 +502,11 @@ def filtered_attributes(domain, raw):
         numeric = {"supported_features", "brightness", "color_temp_kelvin", "min_color_temp_kelvin",
                    "max_color_temp_kelvin", "current_temperature", "percentage", "percentage_step", "volume_level",
                    "temperature", "target_temp_high", "target_temp_low", "min_temp", "max_temp", "target_temp_step",
-                   "apparent_temperature", "humidity", "wind_speed", "pressure"}
-        boolean = {"code_arm_required", "is_volume_muted"}
-        lists = {"supported_color_modes", "operation_list", "lights"}
+                   "apparent_temperature", "humidity", "wind_speed", "pressure", "current_humidity", "min", "max", "step",
+                   "free_ebikes", "empty_slots"}
+        boolean = {"code_arm_required", "is_volume_muted", "oscillating"}
+        lists = {"supported_color_modes", "operation_list", "lights", "hvac_modes", "fan_modes", "preset_modes",
+                 "swing_modes", "options"}
         if value is None:
             result[key] = value
         elif key in numeric and number(value):
@@ -520,6 +590,10 @@ def controls_for(item, state, attrs, services, settings):
         if not reason and entity_id + ":" + (verify or action) not in settings.verified:
             reason = "Pendent de prova real i d'autorització a verified_actions."
         controls.append(dict(action=action, label=label, kind=kind, enabled=not bool(reason), reason=reason, **extra))
+
+    def add_select(action, label, options, value):
+        if isinstance(options, list) and options and all(short_string(v, 100) and v for v in options):
+            add(action, label, "select", field=SELECT_FIELDS[action], options=list(dict.fromkeys(options)), value=value)
 
     if domain == "light":
         if state not in {"on", "off"}:
@@ -611,6 +685,49 @@ def controls_for(item, state, attrs, services, settings):
             add("set_percentage", "Velocitat (%)", "range", field="percentage", min=0, max=100,
                 step=step if number(step) and 0 < step <= 100 else 1,
                 value=value if number(value) and 0 <= value <= 100 else None, **({"speeds": speeds} if speeds else {}))
+        if features & 2 and isinstance(attrs.get("oscillating"), bool):
+            # Both buttons are verified at once with fan.x:oscillate.
+            add("oscillate_on", "Activa l'oscil·lació", service="oscillate", field="oscillating", verify="oscillate")
+            add("oscillate_off", "Atura l'oscil·lació", service="oscillate", field="oscillating", verify="oscillate")
+        if features & 8:
+            add_select("set_preset_mode", "Mode del ventilador", attrs.get("preset_modes"), attrs.get("preset_mode"))
+        if features & 4:
+            add_select("set_direction", "Direcció", ["forward", "reverse"], attrs.get("direction"))
+    elif domain == "climate":
+        # Feature bits: 1 target temperature, 8 fan mode, 16 preset, 32 swing, 128 turn off, 256 turn on.
+        if features & 256:
+            add("turn_on", "Encendre")
+        if features & 128:
+            add("turn_off", "Apagar")
+        add_select("set_hvac_mode", "Mode", attrs.get("hvac_modes"), state)
+        low, high = attrs.get("min_temp"), attrs.get("max_temp")
+        if features & 1 and number(low) and number(high) and -50 <= low < high <= 150:
+            step = attrs.get("target_temp_step")
+            step = step if number(step) and 0 < step <= 10 else (1 if attrs.get("temperature_unit") == "°F" else 0.5)
+            value = attrs.get("temperature")
+            add("set_temperature", "Temperatura objectiu", "range", field="temperature", min=low, max=high, step=step,
+                value=value if number(value) and low <= value <= high else None)
+        if features & 8:
+            add_select("set_fan_mode", "Ventilació", attrs.get("fan_modes"), attrs.get("fan_mode"))
+        if features & 16:
+            add_select("set_preset_mode", "Programa", attrs.get("preset_modes"), attrs.get("preset_mode"))
+        if features & 32:
+            add_select("set_swing_mode", "Oscil·lació", attrs.get("swing_modes"), attrs.get("swing_mode"))
+    elif domain in {"number", "input_number"}:
+        low, high, step = attrs.get("min"), attrs.get("max"), attrs.get("step")
+        if number(low) and number(high) and low < high:
+            try:
+                value = float(state)
+            except (TypeError, ValueError):
+                value = None
+            # Some devices report a placeholder outside the range (-2147483648) while the setting has no value.
+            add("set_value", "Valor", "range", field="value", min=low, max=high,
+                step=step if number(step) and 0 < step <= high - low else 1,
+                value=value if number(value) and low <= value <= high else None)
+    elif domain in {"select", "input_select"}:
+        add_select("select_option", "Opció", attrs.get("options"), state)
+    elif domain in {"button", "input_button"}:
+        add("press", "Prem")
     elif domain == "media_player":
         if state not in {"off", "on", "idle", "playing", "paused", "buffering", "standby"}:
             return controls
@@ -636,8 +753,15 @@ def controls_for(item, state, attrs, services, settings):
 def entities_for(states, services, settings, connected):
     entities = []
     for item in settings.catalog:
+        token = settings.device_of.get(item["entity_id"])
+        device = settings.devices.get(token) or {"name": None, "category": None}
         entity = dict(item, room=settings.room_assignments.get(item["entity_id"]), state=None,
-                      status="pending", attributes={}, controls=[])
+                      status="pending", attributes={}, controls=[], device=token, device_name=device["name"])
+        if item["entity_id"] in settings.outdoor:
+            entity["category"] = "outdoor"
+        elif device["category"] and item["domain"] not in {"light", "media_player"} \
+                and (item["domain"] != "fan" or device["category"] == "hvac"):
+            entity["category"] = device["category"]
         if connected:
             raw = states.get(item["entity_id"])
             if raw is None:
@@ -650,15 +774,19 @@ def entities_for(states, services, settings, connected):
                 changed = raw.get("last_changed")
                 if short_string(changed, 64):
                     entity["changed"] = changed
-                if item["domain"] == "sensor" and entity["attributes"].get("device_class") in {"temperature", "humidity"}:
+                if item["domain"] == "sensor" and entity["attributes"].get("device_class") in {"temperature", "humidity"} \
+                        and item["entity_id"] not in settings.outdoor and device["category"] not in {"water", "appliances"}:
+                    # Room readings only: outdoors, the water tank and the oven stay out of the indoor averages.
                     entity["category"] = "climate"
                 if item["domain"] == "sensor" and "price_00h" in entity["attributes"]:
                     entity["category"] = "energy"
                 friendly_name = entity["attributes"].get("friendly_name")
                 if short_string(friendly_name, 120) and friendly_name.strip():
                     entity["name"] = friendly_name.strip()
-                # Home Assistant reports "unknown" for a scene until its first activation.
-                if entity["status"] == "ok" or (item["domain"] == "scene" and entity["status"] == "unknown"):
+                if entity["category"] == "climate" and device["name"]:
+                    entity["name"] = device["name"]
+                # Home Assistant reports "unknown" for a scene or a button until its first use.
+                if entity["status"] == "ok" or (item["domain"] in USABLE_WHEN_UNKNOWN and entity["status"] == "unknown"):
                     entity["controls"] = controls_for(item, value, entity["attributes"], services, settings)
         entities.append(entity)
     return entities
@@ -679,20 +807,22 @@ def action_payload(entity, body):
             raise PublicError("El valor és fora dels límits publicats per l'entitat.")
         if action in {"brightness", "color_temp_kelvin", "set_percentage"} and value != int(value):
             raise PublicError("Aquest control requereix un valor enter.")
-        field = {"brightness": "brightness", "color_temp_kelvin": "color_temp_kelvin",
-                 "set_percentage": "percentage", "volume_set": "volume_level", "set_temperature": "temperature"}[action]
+        field = RANGE_FIELDS[action]
         payload[field] = value
         if entity["domain"] == "light":
             service = "turn_on"
     elif control["kind"] == "select":
         if not isinstance(body.get("value"), str) or body["value"] not in control["options"]:
             raise PublicError("El mode no figura entre les opcions actuals de l'entitat.")
-        payload["operation_mode"] = body["value"]
+        payload[SELECT_FIELDS[action]] = body["value"]
     elif "value" in body:
         raise PublicError("Aquesta acció no admet un valor addicional.")
     if entity["domain"] == "water_heater" and action in {"away_mode_on", "away_mode_off"}:
         service = "set_away_mode"
         payload["away_mode"] = action == "away_mode_on"
+    if entity["domain"] == "fan" and action in {"oscillate_on", "oscillate_off"}:
+        service = "oscillate"
+        payload["oscillating"] = action == "oscillate_on"
     if entity["domain"] == "remote":
         service = "send_command"
         payload.update(device=control["device"], command=control["command"])
@@ -772,6 +902,8 @@ class App:
                     entity["controls"] = []
 
     def mark_rejected_state(self, entity):
+        if entity["domain"] in NEVER_BLOCKED:
+            return
         with self.rejected_states_lock:
             self.rejected_states[entity["entity_id"]] = entity["state"]
 

@@ -1,8 +1,19 @@
 # Glass Rooms
 
-## Revisió 1.2.3
+## Revisió 1.2.4
 
-**Novetats 1.2.3 (app per a iPad):** una revisió visual completa de totes les pàgines, en horitzontal i en vertical i en els dos estils.
+**Novetats 1.2.4 (servidor i app per a iPad):** climatització i electrodomèstics. Cal actualitzar el servidor i l'app; la configuració anterior continua sent vàlida.
+
+- **Climatització (pàgina nova):** un aparell `climate.*`, com un Dyson que escalfa, amb el mateix termòstat circular que l'escalfador: temperatura objectiu, modes, encesa, oscil·lació i mode nocturn. A la pàgina següent, les velocitats, el sentit de l'aire, l'apagada automàtica, l'angle d'oscil·lació i la qualitat de l'aire.
+- **Electrodomèstics (pàgina nova):** els aparells de la nova opció `appliances` (per exemple un forn i una fregidora d'aire), amb una targeta de controls i una d'estat. Engegar-los demana confirmació.
+- **Ventiladors i escalfador:** els temporitzadors, els números i els interruptors de cada aparell es canvien des de la seva pàgina. El mode i la direcció d'un ventilador s'obren en una llista.
+- **Dominis nous amb ordres:** `climate`, `number`, `input_number`, `select`, `input_select`, `button` i `input_button`; per a `fan`, també l'oscil·lació, la direcció i els modes. Totes les ordres han de ser a `verified_actions`.
+- **Temperatura interior més fiable:** els sensors de l'escalfador, dels electrodomèstics i de fora (`outdoor_entity_ids`) ja no compten a la mitjana de casa ni surten a Clima.
+- **Temperatura exterior** també des d'un sensor, si no hi ha cap entitat `weather.*`.
+
+La configuració és a [APP_IOS.md](docs/APP_IOS.md#climatització-i-electrodomèstics-des-de-124).
+
+**1.2.3 (app per a iPad):** una revisió visual completa de totes les pàgines, en horitzontal i en vertical i en els dos estils.
 
 - **Seguretat:** les portes i finestres són a la primera pàgina, al costat de l'alarma, en rajoles amb una icona de porta o de finestra, el nom, l'estat i des de quan. Les obertes surten primer i en vermell. Les bateries van sota l'alarma i la càmera passa a la pàgina següent.
 - **Escalfador:**

@@ -32,6 +32,8 @@ static NSCalendar *GRCalendar(void) {
   if([status isEqualToString:@"missing"]) { return @"No trobada a Home Assistant"; }
   if([status isEqualToString:@"unavailable"]) { return @"No disponible"; }
   if([status isEqualToString:@"unresponsive"]) { return @"No respon a les ordres"; }
+  // A button that has never been pressed reports "unknown".
+  if([status isEqualToString:@"unknown"] && [@[@"button", @"input_button"] containsObject:domain ?: @""]) { return @"A punt"; }
   if([status isEqualToString:@"unknown"] || !state) { return @"Estat desconegut"; }
   NSDictionary *names = @{@"on":@"Encès",@"off":@"Apagat",@"disarmed":@"Desarmada",@"armed_home":@"Armada · a casa",
                           @"armed_away":@"Armada · fora",@"armed_night":@"Armada · nit",@"armed_vacation":@"Armada · vacances",
@@ -48,8 +50,12 @@ static NSCalendar *GRCalendar(void) {
   }
   if([domain isEqualToString:@"scene"]) { return [@"Estat HA: " stringByAppendingString:state]; }
   if([domain isEqualToString:@"weather"]) { return [self weatherCondition:state]; }
+  if([@[@"climate", @"select", @"input_select"] containsObject:domain ?: @""]) { return [self optionText:state]; }
+  if([@[@"number", @"input_number"] containsObject:domain ?: @""]) { return [self deviceValue:entity connected:YES]; }
+  if([@[@"button", @"input_button"] containsObject:domain ?: @""]) { return @"A punt"; }
   if([domain isEqualToString:@"sensor"]) {
     NSString *unit = GRStr(attributes[@"unit_of_measurement"]);
+    if([unit isEqualToString:@"bikes"]) { return [state stringByAppendingString:@" bicis"]; }
     return unit.length ? [NSString stringWithFormat:@"%@ %@", state, unit] : state;
   }
   return names[state] ?: state;
@@ -233,6 +239,15 @@ static NSCalendar *GRCalendar(void) {
     if(target) { [parts addObject:[NSString stringWithFormat:@"Objectiu: %@ %@", GRFormatNumber(target.doubleValue), unit.length ? unit : @"°"]]; }
     if(GRStr(a[@"operation_mode"]).length) { [parts addObject:[@"Mode: " stringByAppendingString:a[@"operation_mode"]]]; }
   }
+  if([domain isEqualToString:@"climate"]) {
+    NSNumber *current = GRNum(a[@"current_temperature"]), *target = GRNum(a[@"temperature"]);
+    if(current) { [parts addObject:[NSString stringWithFormat:@"Ara: %@°", [self shortNumber:current.doubleValue]]]; }
+    if(target) { [parts addObject:[NSString stringWithFormat:@"Objectiu: %@°", [self shortNumber:target.doubleValue]]]; }
+  }
+  // Bike sharing stations (CityBikes, Bicing).
+  NSNumber *electric = GRNum(a[@"free_ebikes"]), *slots = GRNum(a[@"empty_slots"]);
+  if([domain isEqualToString:@"sensor"] && electric) { [parts addObject:[NSString stringWithFormat:@"%@ elèctriques", GRFormatNumber(electric.doubleValue)]]; }
+  if([domain isEqualToString:@"sensor"] && slots) { [parts addObject:[NSString stringWithFormat:@"%@ llocs lliures", GRFormatNumber(slots.doubleValue)]]; }
   if([domain isEqualToString:@"light"]) {
     NSNumber *brightness = GRNum(a[@"brightness"]), *kelvin = GRNum(a[@"color_temp_kelvin"]);
     if(brightness) { [parts addObject:[NSString stringWithFormat:@"Brillantor: %ld%%", GRRound(brightness.doubleValue / 255 * 100)]]; }
@@ -291,7 +306,21 @@ static NSCalendar *GRCalendar(void) {
 
 + (NSString *)weatherLine:(NSArray *)entities connected:(BOOL)connected {
   NSDictionary *weather = [self weather:entities connected:connected];
-  if(!weather) { return nil; }
+  if(!weather) {
+    // Without a weather.* entity, the outdoor thermometer (outdoor_entity_ids).
+    for(NSDictionary *entity in connected ? [self entities:entities inCategory:@"outdoor"] : @[]) {
+      NSNumber *reading = [GRStr(GRDict(entity[@"attributes"])[@"device_class"]) isEqualToString:@"temperature"] ? [self numericState:entity connected:YES] : nil;
+      if(!reading) { continue; }
+      // "Barcelona (Gràcia-St.Gervasi), Catalunya, Spain Temperature" -> "Barcelona".
+      NSString *name = GRStr(entity[@"name"]) ?: @"";
+      NSRange cut = [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"(,"]];
+      if(cut.location != NSNotFound && cut.location > 1) { name = [name substringToIndex:cut.location]; }
+      for(NSString *word in @[@" temperature", @" temperatura"]) { if([name.lowercaseString hasSuffix:word]) { name = [name substringToIndex:name.length - word.length]; } }
+      name = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+      return [NSString stringWithFormat:@"%@ %@°", name.length ? name : @"Fora", [self shortNumber:reading.doubleValue]];
+    }
+    return nil;
+  }
   NSNumber *temperature = GRNum(GRDict(weather[@"attributes"])[@"temperature"]);
   NSString *name = GRStr(weather[@"name"]) ?: @"Exterior";
   NSString *condition = [self weatherCondition:GRStr(weather[@"state"])];
@@ -332,6 +361,160 @@ static NSCalendar *GRCalendar(void) {
   [sorted sortUsingSelector:@selector(compare:)];
   double low = [sorted[sorted.count / 3 - 1] doubleValue], high = [sorted[sorted.count - sorted.count / 3] doubleValue];
   return price <= low ? @"low" : (price >= high ? @"high" : @"normal");
+}
+
+#pragma mark Devices
+
++ (NSArray<NSDictionary *> *)entities:(NSArray *)entities ofDevice:(NSString *)device except:(NSString *)entityId {
+  if(!device.length) { return @[]; }
+  return [self entities:entities matching:^BOOL(NSDictionary *entity) {
+    return [GRStr(entity[@"device"]) isEqualToString:device] && ![GRStr(entity[@"entity_id"]) isEqualToString:entityId ?: @""];
+  }];
+}
+
++ (NSString *)optionText:(NSString *)option {
+  static NSDictionary *names;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    names = @{
+      // Climate and fans
+      @"off": @"Apagat", @"on": @"Encès", @"heat": @"Calefacció", @"cool": @"Fred", @"fan_only": @"Ventilador", @"auto": @"Automàtic",
+      @"heat_cool": @"Fred i calor", @"dry": @"Deshumidifica", @"manual": @"Manual", @"heating": @"Escalfant", @"cooling": @"Refredant",
+      @"fan": @"Ventilant", @"idle": @"En repòs", @"drying": @"Deshumidificant", @"preheating": @"Preescalfant", @"defrosting": @"Desglaçant",
+      @"forward": @"Endavant", @"reverse": @"Enrere", @"custom": @"Personalitzat",
+      @"local": @"Xarxa local", @"cloud": @"Núvol", @"disconnected": @"Desconnectat",
+      @"good": @"Bona", @"fair": @"Acceptable", @"poor": @"Dolenta", @"very_poor": @"Molt dolenta", @"extremely_poor": @"Pèssima", @"severe": @"Extrema",
+      // Air fryer (VeSync)
+      @"standby": @"En espera", @"cooking": @"Cuinant", @"cooking_end": @"Acabat", @"cooking_stop": @"Aturat", @"preheat_end": @"Preescalfat",
+      @"preheat_stop": @"Preescalfament aturat", @"pull_out": @"Cistella fora",
+      @"air fry": @"Fregir amb aire", @"broil": @"Gratinar", @"roast": @"Rostir", @"bake": @"Enfornar", @"reheat": @"Reescalfar", @"steak": @"Bistec",
+      @"seafood": @"Peix i marisc", @"veggies": @"Verdures", @"french fries": @"Patates fregides", @"frozen": @"Congelats", @"chicken": @"Pollastre",
+      // Oven (AEG)
+      @"enabled": @"Activat", @"disabled": @"Desactivat", @"eco": @"Eco", @"running": @"En marxa", @"paused": @"En pausa", @"ready_to_start": @"A punt",
+      @"delayed_start": @"Inici programat", @"end_of_cycle": @"Acabat", @"alarm": @"Alarma", @"open": @"Oberta", @"closed": @"Tancada", @"none": @"Cap",
+      @"inserted": @"Connectada", @"not_inserted": @"Sense sonda", @"not_safety_relevant_enabled": @"Només ajustos segurs", @"temporary_locked": @"Bloquejat temporalment",
+      @"heat_and_hold": @"Mantenint la calor", @"cooling_down": @"Refredant-se",
+      @"bake_broil": @"Calor superior i inferior", @"bake_broil_fan": @"Superior, inferior i ventilador", @"bake_true_fan": @"Pizza (inferior i ventilador)",
+      @"broil_fan": @"Grill amb ventilador", @"true_fan": @"Aire calent", @"microwave_pure_full": @"Microones", @"microwave_bake_broil": @"Microones, superior i inferior",
+      @"microwave_broil": @"Microones i grill", @"microwave_broil_fan": @"Microones, grill i ventilador", @"microwave_true_fan": @"Microones i aire calent",
+      @"guided_airfry": @"Guiat: fregir amb aire", @"guided_bake_bread": @"Guiat: pa", @"guided_bake_cake_single": @"Guiat: pastís",
+      @"guided_bake_quiche_and_pizza": @"Guiat: quiche i pizza", @"guided_bake_ready_to_bake": @"Guiat: precuinats", @"guided_defrost_bread_and_bakery": @"Descongelar pa i brioixeria",
+      @"guided_defrost_fruit_and_vegetables": @"Descongelar fruita i verdura", @"guided_defrost_meat_fish_poultry": @"Descongelar carn, peix i aus",
+      @"guided_dehydrate": @"Deshidratar", @"guided_dough_prove": @"Llevar la massa", @"guided_grill_thick": @"Grill: peces gruixudes",
+      @"guided_grill_thick_boost": @"Grill: peces gruixudes (boost)", @"guided_grill_thin": @"Grill: peces primes", @"guided_keep_warm": @"Mantenir calent",
+      @"guided_melt": @"Fondre", @"guided_plate_warm": @"Escalfar plats", @"guided_preserve": @"Fer conserves", @"guided_refresh": @"Refrescar",
+      @"guided_reheat_crisp_boost": @"Reescalfar cruixent (boost)", @"guided_roast_meat_well_done": @"Rostir carn ben feta",
+      @"guided_roast_meat_well_done_boost": @"Rostir carn ben feta (boost)", @"guided_roast_vegetables": @"Rostir verdures",
+      @"guided_roast_vegetables_boost": @"Rostir verdures (boost)", @"guided_slow_cook": @"Cocció lenta", @"guided_standard_cooking_frozen": @"Congelats",
+      @"guided_standard_fresh_single": @"Plats frescos", @"guided_standard_fresh_single_boost": @"Plats frescos (boost)",
+      @"guided_stew_closed_container": @"Estofat tapat", @"guided_stew_closed_container_boost": @"Estofat tapat (boost)"};
+  });
+  if(!option.length) { return @"—"; }
+  NSString *known = names[option.lowercaseString];
+  if(known) { return known; }
+  // "45°", "PM2.5" and names that are already readable stay as they are.
+  BOOL digits = [option rangeOfCharacterFromSet:[NSCharacterSet decimalDigitCharacterSet]].location != NSNotFound;
+  if([option rangeOfString:@"_"].location == NSNotFound && (digits || ![option isEqualToString:option.uppercaseString])) { return option; }
+  if([option rangeOfCharacterFromSet:[NSCharacterSet letterCharacterSet]].location == NSNotFound) { return option; }
+  NSString *text = [[[option stringByReplacingOccurrencesOfString:@"_" withString:@" "] lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+  if(!text.length) { return option; }
+  return [text stringByReplacingCharactersInRange:NSMakeRange(0, 1) withString:[[text substringToIndex:1] uppercaseString]];
+}
+
++ (NSString *)deviceEntityName:(NSDictionary *)entity {
+  NSString *entityId = GRStr(entity[@"entity_id"]) ?: @"", *device = GRStr(entity[@"device"]);
+  // The first ending that matches wins, so the longer ones go first.
+  NSArray *names = @[
+    // Water heater (Ariston)
+    @[@"anti_legionella_cycle", @"Cicle antilegionel·la"], @[@"is_heating", @"Escalfant"], @[@"average_showers", @"Dutxes disponibles"],
+    @[@"proc_req_temp", @"Temperatura de procés"], @[@"errors_count", @"Errors"],
+    @[@"heating_pump_electricity_consumption", @"Consum de la bomba de calor"], @[@"resistor_electricity_consumption", @"Consum de la resistència"],
+    @[@"max_setpoint_temperature", @"Objectiu màxim permès"], @[@"anti_cooling_temperature", @"Temperatura antigel"],
+    @[@"permanent_boost", @"Boost permanent"], @[@"anti_legionella", @"Antilegionel·la"], @[@"anti_cooling", @"Antigel"],
+    @[@"control_escalfador_per_preu", @"Control per preu"], @[@"llindar_preu_electricitat_escalfador", @"Llindar de preu"],
+    // Air purifier and heater (Dyson)
+    @[@"night_mode", @"Mode nocturn"], @[@"continuous_monitoring", @"Mesura contínua"], @[@"firmware_auto_update", @"Actualització automàtica"],
+    @[@"oscillation_center_angle", @"Centre de l’oscil·lació"], @[@"oscillation_high_angle", @"Límit dret"], @[@"oscillation_low_angle", @"Límit esquerre"],
+    @[@"oscillation_angle", @"Amplitud"], @[@"oscillation_active", @"Oscil·lant"], @[@"_oscillation", @"Angle d’oscil·lació"],
+    @[@"sleep_timer", @"Apagada automàtica"], @[@"_reconnect", @"Torna a connectar"],
+    @[@"air_quality_category", @"Qualitat de l’aire"], @[@"indoor_aqi_15_min", @"Índex interior (15 min)"], @[@"outdoor_aqi", @"Índex exterior"],
+    @[@"air_quality_index", @"Índex de qualitat"], @[@"dominant_pollutant", @"Contaminant principal"], @[@"_hcho", @"Formaldehid"], @[@"_no2", @"Diòxid de nitrogen"],
+    @[@"_pm10", @"Partícules PM10"], @[@"_pm2_5", @"Partícules PM2,5"], @[@"_voc", @"Compostos volàtils"], @[@"filter_life", @"Vida del filtre"],
+    @[@"filter_type", @"Tipus de filtre"], @[@"filter_replacement", @"Canvi de filtre"], @[@"fault_air_quality_sensor", @"Sensor de qualitat de l’aire"],
+    @[@"fault_hepa_filter", @"Filtre HEPA"], @[@"fault_filter", @"Filtre"], @[@"fault_motor", @"Motor"], @[@"fault_power_supply", @"Alimentació"],
+    @[@"fault_system", @"Sistema"], @[@"fault_temperature_sensor", @"Sensor de temperatura"], @[@"fault_wifi_connection", @"Connexió wifi"],
+    @[@"connection_status", @"Connexió"], @[@"wifi_signal", @"Senyal wifi"], @[@"scheduled_events", @"Programacions"],
+    // Air fryer (VeSync)
+    @[@"up_to_temperature", @"A temperatura"], @[@"cooking_set_temperature", @"Temperatura triada"], @[@"cooking_set_time", @"Temps triat"],
+    @[@"cooking_time_remaining", @"Temps restant"], @[@"cooking_temperature", @"Temperatura"], @[@"cooking_time", @"Temps"],
+    @[@"cooking_preset", @"Programa"], @[@"cooking_status", @"Estat"], @[@"cooking_mode", @"Mode"], @[@"cook_started", @"Inici"],
+    @[@"safe_to_handle_at", @"Es pot tocar a les"], @[@"_cooking", @"Cuinar"],
+    // Oven (AEG)
+    @[@"execute_command_start", @"Engega el forn"], @[@"execute_command_stopreset", @"Atura el forn"], @[@"start_in", @"Comença d’aquí a"],
+    @[@"reminder_time", @"Avís"], @[@"target_duration", @"Durada"], @[@"target_microwave_power", @"Potència del microones"],
+    @[@"target_temperature_f", @"Temperatura (F)"], @[@"target_temperature", @"Temperatura"], @[@"display_temperature_c", @"Temperatura ara"],
+    @[@"display_temperature_f", @"Temperatura ara (F)"], @[@"process_phase", @"Fase"], @[@"_programme", @"Programa"], @[@"fast_heat_up_feature", @"Escalfament ràpid"],
+    @[@"descaling_reminder_state", @"Cal descalcificar"], @[@"cavity_light", @"Llum interior"], @[@"child_lock", @"Bloqueig infantil"],
+    @[@"clock_style", @"Estil del rellotge"], @[@"display_brightness", @"Brillantor de la pantalla"], @[@"key_sound_tone", @"So de les tecles"],
+    @[@"local_time_automatic_mode", @"Hora automàtica"], @[@"_language", @"Idioma"], @[@"_volume", @"Volum"], @[@"_door", @"Porta"], @[@"_alerts", @"Avisos"],
+    @[@"_connection", @"Connexió"], @[@"finishes_at", @"Acaba a les"], @[@"time_to_end", @"Temps restant"], @[@"running_time", @"Temps en marxa"],
+    @[@"food_probe", @"Sonda"], @[@"remote_control", @"Control remot"], @[@"_state_2", @"Estat de la cavitat"], @[@"_state", @"Estat"],
+    // Ceiling fans (Tuya) and what several devices share
+    @[@"light_timer", @"Temporitzador del llum"], @[@"_timer", @"Temporitzador"], @[@"_sound", @"So"], @[@"_humidity", @"Humitat"],
+    @[@"current_temperature", @"Temperatura ara"], @[@"_temperature", @"Temperatura"], @[@"_power", @"Alimentació"]];
+  if(!device.length) { return nil; }
+  for(NSArray *pair in names) { if([entityId hasSuffix:pair[0]]) { return pair[1]; } }
+  // Otherwise, what the ID says after the device: "sensor.forn_cpv" -> "Cpv".
+  NSString *objectId = [entityId componentsSeparatedByString:@"."].lastObject;
+  NSRange range = [objectId rangeOfString:[device stringByAppendingString:@"_"]];
+  if(range.location == NSNotFound || NSMaxRange(range) >= objectId.length) { return nil; }
+  return [self optionText:[@"_" stringByAppendingString:[objectId substringFromIndex:NSMaxRange(range)]].uppercaseString];
+}
+
++ (NSString *)quantityText:(double)value entity:(NSDictionary *)entity {
+  NSString *unit = GRStr(GRDict(entity[@"attributes"])[@"unit_of_measurement"]) ?: @"", *entityId = GRStr(entity[@"entity_id"]) ?: @"";
+  if([unit isEqualToString:@"s"] || (!unit.length && [entityId hasSuffix:@"_target_duration"])) {
+    long minutes = GRRound(value / 60);
+    if(fabs(value) < 60) { return [NSString stringWithFormat:@"%ld s", GRRound(value)]; }
+    return minutes < 60 ? [NSString stringWithFormat:@"%ld min", minutes] : [NSString stringWithFormat:@"%ld h %@ min", minutes / 60, GRPad2(minutes % 60)];
+  }
+  if(!unit.length && [entityId rangeOfString:@"temperature"].location != NSNotFound) { unit = @"°C"; }
+  if(!unit.length && [entityId hasSuffix:@"microwave_power"]) { unit = @"W"; }
+  if([unit isEqualToString:@"Euro"]) { unit = @"€"; }
+  NSString *text = [GRFormatNumber(value) stringByReplacingOccurrencesOfString:@"." withString:@","];
+  return unit.length ? [NSString stringWithFormat:[unit isEqualToString:@"°"] ? @"%@%@" : @"%@ %@", text, unit] : text;
+}
+
++ (NSString *)deviceValue:(NSDictionary *)entity connected:(BOOL)connected {
+  NSString *domain = GRStr(entity[@"domain"]), *state = GRStr(entity[@"state"]);
+  if(!connected || ![self isOk:entity]) {
+    // A finished or idle device has no remaining time, end time...: that is not a problem.
+    if(connected && [GRStr(entity[@"status"]) isEqualToString:@"unknown"]) { return @"—"; }
+    return [self stateTextForEntity:entity connected:connected demo:NO];
+  }
+  if([domain isEqualToString:@"binary_sensor"]) {
+    BOOL problem = [GRStr(GRDict(entity[@"attributes"])[@"device_class"]) isEqualToString:@"problem"];
+    return [state isEqualToString:@"on"] ? @"Sí" : (problem ? @"Cap" : @"No");
+  }
+  if([domain isEqualToString:@"switch"] || [domain isEqualToString:@"input_boolean"]) { return [state isEqualToString:@"on"] ? @"Activat" : @"Desactivat"; }
+  NSNumber *number = [self numericState:entity connected:YES];
+  if([domain isEqualToString:@"number"] || [domain isEqualToString:@"input_number"]) {
+    // The device's placeholder for "no value" (-2147483648) is outside the range.
+    NSDictionary *a = GRDict(entity[@"attributes"]) ?: @{};
+    NSNumber *low = GRNum(a[@"min"]), *high = GRNum(a[@"max"]);
+    if(!number || (low && number.doubleValue < low.doubleValue) || (high && number.doubleValue > high.doubleValue)) { return @"—"; }
+  }
+  if(number) { return [self quantityText:number.doubleValue entity:entity]; }
+  NSDate *date = GRParseISODate(state);
+  if(date) { return [GRCalendar() isDateInToday:date] ? [self clockText:date] : [self climateTime:state]; }
+  return [self optionText:state];
+}
+
++ (BOOL)action:(NSString *)action needsConfirmationFor:(NSDictionary *)entity {
+  if(![GRStr(entity[@"category"]) isEqualToString:@"appliances"]) { return NO; }
+  NSString *entityId = GRStr(entity[@"entity_id"]) ?: @"";
+  if([action isEqualToString:@"press"]) { return [entityId rangeOfString:@"stop"].location == NSNotFound; }
+  return [action isEqualToString:@"turn_on"] && [entityId hasSuffix:@"_cooking"];
 }
 
 + (NSString *)centsText:(double)euros { return [self shortNumber:euros * 100]; }

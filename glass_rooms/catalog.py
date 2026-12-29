@@ -27,6 +27,13 @@ CATEGORY_BY_DOMAIN = {
     "switch": "switches",
     "input_boolean": "switches",
     "weather": "weather",
+    "climate": "hvac",
+    "number": "adjustments",
+    "input_number": "adjustments",
+    "select": "adjustments",
+    "input_select": "adjustments",
+    "button": "adjustments",
+    "input_button": "adjustments",
 }
 
 

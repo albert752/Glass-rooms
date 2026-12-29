@@ -1,5 +1,5 @@
 name: Glass Rooms
-version: "1.2.3"
+version: "1.2.4"
 breaking_versions:
   - "1.0.11"
   - "1.1.0"
@@ -33,6 +33,8 @@ options:
   room_assignments: []
   remote_buttons: []
   fan_speeds: []
+  appliances: []
+  outdoor_entity_ids: []
   alarm_modes: []
   alarm_arm_code: unknown
   alarm_disarm_code: unknown
@@ -56,6 +58,10 @@ schema:
   remote_buttons:
     - str
   fan_speeds:
+    - str
+  appliances:
+    - str
+  outdoor_entity_ids:
     - str
   alarm_modes:
     - "list(alarm_arm_home|alarm_arm_away|alarm_arm_night|alarm_arm_vacation)"

@@ -50,6 +50,18 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSArray *)pvpcPrices:(NSDictionary *)sensor tomorrow:(BOOL)tomorrow;
 // "low" (vall), "normal" or "high" (alta): the cheapest third of the day's hours, the middle third, the dearest third.
 + (NSString *)priceLevel:(double)price prices:(NSArray *)prices;
+// Entities of one device (the server groups them), without the entity itself.
++ (NSArray<NSDictionary *> *)entities:(NSArray *)entities ofDevice:(nullable NSString *)device except:(nullable NSString *)entityId;
+// Catalan text for the option of a mode or select ("fan_only" -> "Ventilador"); unknown ones are only tidied up.
++ (NSString *)optionText:(nullable NSString *)option;
+// Catalan name of an entity inside its device ("Forn Child lock" -> "Bloqueig infantil"); nil when there is none.
++ (nullable NSString *)deviceEntityName:(NSDictionary *)entity;
+// State of an entity for a device card: durations in minutes, times of day, yes or no, translated options.
++ (NSString *)deviceValue:(NSDictionary *)entity connected:(BOOL)connected;
+// A number with the unit its entity uses: seconds as "30 min", temperatures as "21,5 °C".
++ (NSString *)quantityText:(double)value entity:(NSDictionary *)entity;
+// Orders that start cooking are confirmed first.
++ (BOOL)action:(NSString *)action needsConfirmationFor:(NSDictionary *)entity;
 // Price in cents of euro per kWh with one decimal: 0.1234 €/kWh -> "12,3".
 + (NSString *)centsText:(double)euros;
 @end

@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)navigate:(NSString *)destination;
 - (void)openRoom:(NSString *)roomId;
 - (void)openCategory:(NSString *)category title:(NSString *)title;
+// Drawer with every option of a select or mode of an entity.
+- (void)openChoice:(NSString *)entityId action:(NSString *)action title:(NSString *)title;
 - (void)openSettings;
 - (void)closeModal;
 - (void)setThemeChoice:(NSString *)theme;

@@ -86,6 +86,25 @@ static void logicTests(void) {
   CHECK(GRParseISODate(@"2026-11-04 10:30") == nil && GRParseISODate(@"2026-11-04T10:30:00") == nil);
   CHECK(GRNum(@YES) == nil && GRNum(@3) != nil && GRNum(@(NAN)) == nil);
   CHECK([GRLogic isNightForTheme:@"night" date:[NSDate date]] && ![GRLogic isNightForTheme:@"day" date:[NSDate date]]);
+  // Devices: names, values and options in Catalan, and which orders ask for confirmation.
+  NSDictionary *(^device)(NSString *, NSString *, NSDictionary *) = ^(NSString *entityId, NSString *state, NSDictionary *attributes) {
+    return @{@"entity_id": entityId, @"domain": [entityId componentsSeparatedByString:@"."][0], @"state": state, @"status": @"ok", @"device": @"forn", @"category": @"appliances", @"attributes": attributes};
+  };
+  CHECK([[GRLogic deviceEntityName:device(@"switch.forn_child_lock", @"off", @{})] isEqualToString:@"Bloqueig infantil"]);
+  CHECK([[GRLogic deviceEntityName:device(@"sensor.forn_new_thing", @"off", @{})] isEqualToString:@"New thing"], @"%@", [GRLogic deviceEntityName:device(@"sensor.forn_new_thing", @"off", @{})]);
+  CHECK([[GRLogic deviceValue:device(@"sensor.forn_time_to_end", @"1500", @{@"unit_of_measurement": @"s"}) connected:YES] isEqualToString:@"25 min"]);
+  CHECK([[GRLogic deviceValue:device(@"number.forn_start_in", @"-2147483648.0", @{@"min": @0, @"max": @86340, @"unit_of_measurement": @"s"}) connected:YES] isEqualToString:@"—"]);
+  CHECK([[GRLogic deviceValue:device(@"number.forn_upper_oven_target_duration", @"3900.0", @{@"min": @60, @"max": @5000}) connected:YES] isEqualToString:@"1 h 05 min"]);
+  CHECK([[GRLogic deviceValue:device(@"binary_sensor.forn_alerts", @"off", @{@"device_class": @"problem"}) connected:YES] isEqualToString:@"Cap"]);
+  CHECK([[GRLogic optionText:@"fan_only"] isEqualToString:@"Ventilador"] && [[GRLogic optionText:@"PM2.5"] isEqualToString:@"PM2.5"] && [[GRLogic optionText:@"45°"] isEqualToString:@"45°"]);
+  CHECK([[GRLogic optionText:@"SOMETHING_NEW"] isEqualToString:@"Something new"] && [[GRLogic optionText:nil] isEqualToString:@"—"]);
+  CHECK([GRLogic action:@"press" needsConfirmationFor:device(@"button.forn_execute_command_start", @"x", @{})]);
+  CHECK(![GRLogic action:@"press" needsConfirmationFor:device(@"button.forn_execute_command_stopreset", @"x", @{})]);
+  CHECK([GRLogic action:@"turn_on" needsConfirmationFor:device(@"switch.forn_cooking", @"off", @{})] && ![GRLogic action:@"turn_off" needsConfirmationFor:device(@"switch.forn_cooking", @"on", @{})]);
+  NSArray *pair = @[device(@"sensor.forn_a", @"1", @{}), device(@"sensor.forn_b", @"1", @{})];
+  CHECK([GRLogic entities:pair ofDevice:@"forn" except:@"sensor.forn_a"].count == 1);
+  NSDictionary *outside = @{@"entity_id": @"sensor.b", @"domain": @"sensor", @"category": @"outdoor", @"status": @"ok", @"state": @"17", @"name": @"Barcelona (Gràcia), Spain Temperature", @"attributes": @{@"device_class": @"temperature"}};
+  CHECK([[GRLogic weatherLine:@[outside] connected:YES] isEqualToString:@"Barcelona 17,0°"], @"%@", [GRLogic weatherLine:@[outside] connected:YES]);
   NSString *problem = nil;
   CHECK([[GRAPIClient normalizedBaseURL:@" http://192.168.1.10:8099/ " error:&problem].absoluteString isEqualToString:@"http://192.168.1.10:8099"]);
   CHECK([GRAPIClient normalizedBaseURL:@"192.168.1.10:8099" error:&problem] == nil && problem.length);

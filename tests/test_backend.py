@@ -316,6 +316,103 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(item["category"], "weather")
         self.assertEqual(item["attributes"], {"temperature": 14.2, "temperature_unit": "°C", "humidity": 70})
 
+    def test_climate_controls_and_payloads(self):
+        climate, fan = "climate.test_heater", "fan.test_heater"
+        settings = Settings(config(entity_ids=[climate, fan], verified_actions=[
+            climate + ":" + action for action in ("turn_on", "turn_off", "set_hvac_mode", "set_temperature")] + [
+            fan + ":oscillate", fan + ":set_direction", fan + ":set_preset_mode"]))
+        available = {**services("climate", turn_on=[], turn_off=[], set_hvac_mode=["hvac_mode"], set_temperature=["temperature"],
+                                set_fan_mode=["fan_mode"]),
+                     **services("fan", oscillate=["oscillating"], set_direction=["direction"], set_preset_mode=["preset_mode"])}
+        states = {**raw(climate, "off", supported_features=385, hvac_modes=["off", "fan_only", "heat"], hvac_action="off",
+                        temperature=22, current_temperature=20.2, target_temp_step=1, min_temp=1, max_temp=37, target_temperature="secret"),
+                  **raw(fan, "off", supported_features=63, oscillating=False, direction="forward", preset_mode="auto", preset_modes=["auto", "heat"])}
+        item = entity(climate, settings, states, available)
+        self.assertEqual(item["category"], "hvac")
+        self.assertNotIn("target_temperature", item["attributes"])
+        self.assertEqual([c["action"] for c in item["controls"]], ["turn_on", "turn_off", "set_hvac_mode", "set_temperature"])
+        self.assertTrue(all(c["enabled"] for c in item["controls"]))
+        self.assertEqual(action_payload(item, {"entity_id": climate, "action": "set_hvac_mode", "value": "heat"}),
+                         ("set_hvac_mode", {"entity_id": climate, "hvac_mode": "heat"}))
+        self.assertEqual(action_payload(item, {"entity_id": climate, "action": "set_temperature", "value": 23}),
+                         ("set_temperature", {"entity_id": climate, "temperature": 23}))
+        for value in (0, 38, "22"):
+            with self.subTest(value=value), self.assertRaises(PublicError):
+                action_payload(item, {"entity_id": climate, "action": "set_temperature", "value": value})
+        with self.assertRaises(PublicError):
+            action_payload(item, {"entity_id": climate, "action": "set_hvac_mode", "value": "cool"})
+        blower = entity(fan, settings, states, available)
+        self.assertEqual(blower["category"], "hvac")
+        for action, oscillating in (("oscillate_on", True), ("oscillate_off", False)):
+            self.assertEqual(action_payload(blower, {"entity_id": fan, "action": action}),
+                             ("oscillate", {"entity_id": fan, "oscillating": oscillating}))
+        self.assertEqual(action_payload(blower, {"entity_id": fan, "action": "set_direction", "value": "reverse"}),
+                         ("set_direction", {"entity_id": fan, "direction": "reverse"}))
+        self.assertEqual(action_payload(blower, {"entity_id": fan, "action": "set_preset_mode", "value": "heat"}),
+                         ("set_preset_mode", {"entity_id": fan, "preset_mode": "heat"}))
+
+    def test_numbers_selects_and_buttons(self):
+        timer, option, press = "number.test_timer", "select.test_mode", "button.test_start"
+        available = {**services("number", set_value=["value"]), **services("select", select_option=["option"]), **services("button", press=[])}
+        states = {**raw(timer, "-2147483648.0", min=0, max=600, step=60, unit_of_measurement="s"),
+                  **raw(option, "BAKE", options=["BAKE", "BROIL"]), **raw(press, "unknown", device_class="restart")}
+        locked = Settings(config(entity_ids=[timer, option, press]))
+        for entity_id in (timer, option, press):
+            self.assertFalse(entity(entity_id, locked, states, available)["controls"][0]["enabled"])
+        settings = Settings(config(entity_ids=[timer, option, press], verified_actions=[
+            timer + ":set_value", option + ":select_option", press + ":press"]))
+        number_item = entity(timer, settings, states, available)
+        self.assertIsNone(number_item["controls"][0]["value"])
+        self.assertEqual(action_payload(number_item, {"entity_id": timer, "action": "set_value", "value": 120}),
+                         ("set_value", {"entity_id": timer, "value": 120}))
+        with self.assertRaises(PublicError):
+            action_payload(number_item, {"entity_id": timer, "action": "set_value", "value": 601})
+        self.assertEqual(action_payload(entity(option, settings, states, available),
+                                        {"entity_id": option, "action": "select_option", "value": "BROIL"}),
+                         ("select_option", {"entity_id": option, "option": "BROIL"}))
+        self.assertEqual(action_payload(entity(press, settings, states, available), {"entity_id": press, "action": "press"}),
+                         ("press", {"entity_id": press}))
+        states[press]["state"] = "unavailable"
+        self.assertEqual(entity(press, settings, states, available)["controls"], [])
+
+    def test_a_refused_appliance_order_can_be_repeated(self):
+        press = "button.test_start"
+        fake = FakeHA(raw(press, "unknown"), services("button", press=[]))
+        app = App(Settings(config(entity_ids=[press], verified_actions=[press + ":press"])), fake)
+        with patch.object(fake, "call", side_effect=PublicError("rebutjada", 502)):
+            with self.assertRaises(PublicError):
+                app.action({"entity_id": press, "action": "press"})
+        self.assertTrue(app.action({"entity_id": press, "action": "press"})["ok"])
+
+    def test_devices_group_entities_and_keep_indoor_averages_clean(self):
+        temperature = {"device_class": "temperature", "unit_of_measurement": "°C"}
+        ids = ["climate.dyson_x", "sensor.dyson_x_temperature", "number.dyson_x_timer", "water_heater.termo",
+               "sensor.kitchen_termo_temperature", "input_boolean.control_termo_preu", "sensor.kitchen_forn_temperature",
+               "button.forn_start", "sensor.fornell", "sensor.fora_temperature", "sensor.sala_temperature"]
+        settings = Settings(config(entity_ids=ids, appliances=["dyson_x:Dyson", "forn:Forn"], outdoor_entity_ids=["sensor.fora_temperature"]))
+        states = {}
+        for entity_id in ids:
+            states.update(raw(entity_id, "20", friendly_name="Nom HA", **(temperature if entity_id.endswith("_temperature") else {})))
+        items = {item["entity_id"]: item for item in entities_for(states, {}, settings, True)}
+        self.assertEqual({key: (item["category"], item["device"], item["device_name"]) for key, item in items.items()}, {
+            "light.test_cuina": ("lights", None, None),
+            "climate.dyson_x": ("hvac", "dyson_x", "Dyson"), "sensor.dyson_x_temperature": ("climate", "dyson_x", "Dyson"),
+            "number.dyson_x_timer": ("hvac", "dyson_x", "Dyson"), "water_heater.termo": ("water", "termo", None),
+            "sensor.kitchen_termo_temperature": ("water", "termo", None), "input_boolean.control_termo_preu": ("water", "termo", None),
+            "sensor.kitchen_forn_temperature": ("appliances", "forn", "Forn"), "button.forn_start": ("appliances", "forn", "Forn"),
+            "sensor.fornell": ("other", None, None), "sensor.fora_temperature": ("outdoor", None, None),
+            "sensor.sala_temperature": ("climate", None, None)})
+        self.assertEqual(items["sensor.dyson_x_temperature"]["name"], "Dyson")
+        for extra in ({"appliances": ["forn"]}, {"appliances": ["forn:A", "forn:B"]}, {"appliances": ["nevera:Nevera"]},
+                      {"appliances": ["forn:"]}, {"outdoor_entity_ids": ["button.forn_start"]}, {"outdoor_entity_ids": ["sensor.altre"]}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                Settings(config(entity_ids=ids, **extra))
+
+    def test_many_verified_actions_are_accepted(self):
+        lights = ["light.l" + str(index) for index in range(100)]
+        actions = [light + ":" + action for light in lights for action in ("turn_on", "turn_off", "brightness")]
+        self.assertEqual(len(Settings(config(light_entity_ids=lights, entity_ids=[], verified_actions=actions)).verified), 300)
+
     def test_fan_feature_flags_and_media_features_are_independent(self):
         fan_services = services("fan", turn_on=[], turn_off=[], set_percentage=["percentage"])
         item = entity(FAN, self.settings, raw(FAN, supported_features=1, percentage=50), fan_services)

@@ -209,3 +209,16 @@ Data: **19 de novembre de 2026**. Home Assistant simulat amb les entitats reals 
 | Captures Mac Catalyst 1024×768 i 768×1024 | 84 captures (totes les pàgines, segones pàgines, calaixos i teclat de l'alarma, en Nit càlida i Jarvis) revisades una per una: marges, alineació, textos repetits, paginació; corregit el que s'indica a la revisió 1.2.3 del README |
 
 No comprovat a l'iPad real.
+
+## Revisió 1.2.4 — climatització i electrodomèstics
+
+Data: **29 de desembre de 2026**. Home Assistant simulat amb la forma de les entitats reals (Dyson, forn, fregidora d'aire, escalfador i ventilador).
+
+| Comprovació executada | Resultat |
+|---|---|
+| `python3 -m unittest discover -s tests` | Totes les proves superades (servidor i app nativa) |
+| Compilació iOS 9 (`ios/scripts/build.sh`) | Correcta amb `-Werror` per a armv7 i arm64 |
+| Captures Mac Catalyst 1024×748 i 768×1004 | Climatització, Electrodomèstics, Escalfador, Ventiladors, Clima, Estances i Resum; corregits els botons estrets i els textos repetits |
+| Tocs automàtics a l'app Mac Catalyst | Temperatura, modes, oscil·lació, velocitat, temporitzador, programa i números arriben al servei correcte; engegar el forn i la fregidora demana confirmació i no envia res abans |
+
+No comprovat amb els aparells reals.

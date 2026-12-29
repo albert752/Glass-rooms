@@ -13,11 +13,17 @@ static void GRSave(NSString *name) {
   [UIImagePNGRepresentation(image) writeToFile:[directory stringByAppendingPathComponent:[name stringByAppendingString:@".png"]] atomically:YES];
 }
 
+// GR_SNAPSHOT_STEP: seconds between screenshots (1.6 by default; 0.7 is enough on a fast Mac).
+static double GRStepSeconds(void) {
+  double seconds = [[NSProcessInfo processInfo].environment[@"GR_SNAPSHOT_STEP"] doubleValue];
+  return seconds > 0 ? seconds : 1.6;
+}
+
 static void GRRun(NSArray *steps, NSUInteger index) {
   if(index >= steps.count) { exit(0); }
   NSArray *step = steps[index];
   ((void (^)(void))step[1])();
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(GRStepSeconds() * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     if([step[0] length]) { GRSave(step[0]); }
     GRRun(steps, index + 1);
   });
@@ -47,6 +53,17 @@ __attribute__((constructor)) static void GRInstallSnapshots(void) {
       add([@"rooms" stringByAppendingString:suffix], ^{});
       add([@"rooms-p2" stringByAppendingString:suffix], ^{ [panel showPage:1]; });
       add([@"climate" stringByAppendingString:suffix], ^{ [panel navigate:@"climate"]; });
+      add([@"hvac" stringByAppendingString:suffix], ^{ [panel navigate:@"hvac"]; });
+      add([@"hvac-p2" stringByAppendingString:suffix], ^{ [panel showPage:1]; });
+      add([@"hvac-p3" stringByAppendingString:suffix], ^{ [panel showPage:2]; });
+      add([@"appliances" stringByAppendingString:suffix], ^{ [panel navigate:@"appliances"]; });
+      add([@"appliances-p2" stringByAppendingString:suffix], ^{ [panel showPage:1]; });
+      add([@"options-drawer" stringByAppendingString:suffix], ^{
+        for(NSDictionary *entity in panel.model.entities) {
+          if([entity[@"category"] isEqual:@"appliances"] && [entity[@"domain"] isEqual:@"select"]) { [panel openChoice:entity[@"entity_id"] action:@"select_option" title:@"Programa"]; break; }
+        }
+      });
+      add(@"", ^{ [panel closeModal]; });
       add([@"heater" stringByAppendingString:suffix], ^{ [panel navigate:@"heater"]; });
       add([@"heater-p2" stringByAppendingString:suffix], ^{ [panel showPage:1]; });
       add([@"fans" stringByAppendingString:suffix], ^{ [panel navigate:@"fans"]; });
